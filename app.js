@@ -1,0 +1,1208 @@
+'use strict';
+/* Suscripciones · pantallas, navegación, editores, estadísticas, ajustes y copia en Drive */
+
+const $ = (s, el) => (el || document).querySelector(s);
+const $$ = (s, el) => Array.from((el || document).querySelectorAll(s));
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const sinTildes = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+const clonar = o => JSON.parse(JSON.stringify(o));
+
+/* ---------- Datos ---------- */
+const CLAVE_DATOS = 'susc-datos', CLAVE_AJ = 'susc-ajustes', CLAVE_NOV = 'susc-novedades';
+let D, A;
+
+function cargar() {
+  try { D = JSON.parse(localStorage.getItem(CLAVE_DATOS) || 'null'); } catch (e) { D = null; }
+  D = D || {};
+  D.subs = D.subs || {};
+  D.categorias = D.categorias && D.categorias.length ? D.categorias : clonar(CATEGORIAS_INICIALES);
+  D.metodos = D.metodos && D.metodos.length ? D.metodos : clonar(METODOS_INICIALES);
+  if (!D.v || D.v < 2) {
+    // v2: columnas nuevas en la hoja (Entidad, Tipo): se reenvía todo
+    D.v = 2;
+    if (Object.keys(D.subs).length) { Object.keys(D.subs).forEach(id => Sync.marcar(id)); Sync.marcarListas(); guardarDatos(); }
+  }
+  try { A = JSON.parse(localStorage.getItem(CLAVE_AJ) || 'null'); } catch (e) { A = null; }
+  A = Object.assign({ tema: 'auto', diasAviso: 7, url: '', clave: '', auto: true, error: '' }, A || {});
+}
+function guardarDatos() { localStorage.setItem(CLAVE_DATOS, JSON.stringify(D)); }
+function guardarAjustes() { localStorage.setItem(CLAVE_AJ, JSON.stringify(A)); }
+function subs() { return Object.values(D.subs); }
+function categoria(id) { return D.categorias.find(c => c.id === id) || { id: '', nombre: 'Sin tipo', icono: '📦' }; }
+function metodo(id) { return D.metodos.find(m => m.id === id); }
+
+/* Guarda un cambio de una suscripción y lo deja pendiente de enviar */
+function tocar(s) {
+  s.mod = Date.now();
+  D.subs[s.id] = s;
+  guardarDatos();
+  Sync.marcar(s.id);
+  programarEnvio();
+  pintarNube();
+}
+function tocarListas() {
+  guardarDatos();
+  Sync.marcarListas();
+  programarEnvio();
+  pintarNube();
+}
+
+function novedades() { try { return JSON.parse(localStorage.getItem(CLAVE_NOV) || '[]'); } catch (e) { return []; } }
+function añadirNovedad(t) { const n = novedades(); n.push(t); localStorage.setItem(CLAVE_NOV, JSON.stringify(n.slice(-20))); }
+
+/* Pone al día estados programados y próximos cobros */
+function ponerAlDia() {
+  const hoy = F.hoy();
+  for (const s of subs()) {
+    const antes = s.estado;
+    if (S.actualizar(s, hoy)) {
+      if (s.estado !== antes) {
+        const txt = { activa: antes === 'prueba' ? 'terminó la prueba y ahora es de pago' : 'se ha reanudado', finalizada: 'ha terminado (fin del acceso)' }[s.estado];
+        if (txt) añadirNovedad(s.nombre + ' ' + txt + '.');
+      }
+      tocar(s);
+    }
+  }
+}
+
+/* ---------- Utilidades de interfaz ---------- */
+let toastT;
+function toast(txt, ms) {
+  const t = $('#toast');
+  t.textContent = txt;
+  t.classList.add('visible');
+  clearTimeout(toastT);
+  toastT = setTimeout(() => t.classList.remove('visible'), ms || 2400);
+}
+
+function avatar(s, clase) {
+  return `<div class="avatar ${clase || ''}" style="background:${esc(s.color || '#475569')}">${esc(s.icono || categoria(s.categoria).icono)}</div>`;
+}
+function insignia(estado) { const e = ESTADOS[estado]; return `<span class="insignia ${e.clase}">${e.nombre}</span>`; }
+function precioTexto(s) { return euros(S.importe(s)) + ' ' + P.sufijo(s.n, s.unidad); }
+function aplicarTema() {
+  document.documentElement.dataset.tema = A.tema;
+  const oscuro = A.tema === 'oscuro' || (A.tema === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+  $('meta[name="theme-color"]').content = oscuro ? '#182024' : '#0f766e';
+}
+
+/* ---------- Historial del navegador (botón «atrás» de Android) ---------- */
+let ignorarPop = 0, resolverAtras = null, esperaAtras = null, cerradoPorPop = false;
+function atrasSilencioso() {
+  ignorarPop++;
+  esperaAtras = new Promise(r => { resolverAtras = r; setTimeout(r, 400); });
+  history.back();
+}
+async function empujar(estado) {
+  if (esperaAtras) { await esperaAtras; esperaAtras = null; }
+  history.pushState(estado || { n: Date.now() }, '');
+}
+window.addEventListener('popstate', () => {
+  if (ignorarPop > 0) { ignorarPop--; if (resolverAtras) resolverAtras(); return; }
+  const dlg = $('#dlg');
+  if (dlg.open) { cerradoPorPop = true; dlg.close(); return; }
+  atrasReal();
+});
+
+/* ---------- Diálogos ---------- */
+let dlgResolver = null, dlgOpciones = null;
+async function dialogo(o) {
+  if (esperaAtras) { await esperaAtras; esperaAtras = null; }
+  return new Promise(res => {
+    const dlg = $('#dlg'), f = $('#dlgForm');
+    dlgOpciones = o;
+    const botones = o.botones || [{ id: 'ok', txt: 'Aceptar', clase: 'prim' }];
+    f.innerHTML = (o.titulo ? `<h3>${esc(o.titulo)}</h3>` : '') +
+      (o.texto ? `<p>${esc(o.texto)}</p>` : '') + (o.html || '') +
+      `<p class="peq dlg-error" style="color:var(--peligro)" hidden></p>` +
+      `<div class="dlg-botones ${o.columna ? 'columna-btns' : ''}">` +
+      botones.map(b => `<button type="submit" value="${esc(b.id)}" class="btn ${b.clase || ''}" ${b.id === 'cancelar' ? 'formnovalidate' : ''}>${esc(b.txt)}</button>`).join('') +
+      `</div>`;
+    dlgResolver = res;
+    dlg.returnValue = '';
+    history.pushState({ dlg: 1 }, '');
+    dlg.showModal();
+    const primero = f.querySelector('input:not([type=hidden]), select, textarea');
+    if (primero && o.foco !== false) setTimeout(() => primero.focus(), 50);
+    if (o.alAbrir) o.alAbrir(f);
+  });
+}
+$('#dlgForm').addEventListener('submit', e => {
+  const b = e.submitter;
+  if (!dlgOpciones || !b || b.value === 'cancelar' || !dlgOpciones.validar) return;
+  const err = dlgOpciones.validar(Object.fromEntries(new FormData(e.target)), b.value);
+  if (err) {
+    e.preventDefault();
+    const p = $('.dlg-error', e.target);
+    p.textContent = err; p.hidden = false;
+  }
+});
+$('#dlg').addEventListener('close', () => {
+  const dlg = $('#dlg'), f = $('#dlgForm');
+  const datos = Object.fromEntries(new FormData(f));
+  const boton = dlg.returnValue || null;
+  const r = dlgResolver;
+  dlgResolver = null; dlgOpciones = null;
+  if (!cerradoPorPop) atrasSilencioso();
+  cerradoPorPop = false;
+  if (r) r({ boton: boton === 'cancelar' ? null : boton, datos, form: f });
+});
+$('#dlg').addEventListener('click', e => { if (e.target === $('#dlg')) $('#dlg').close(); });
+
+function confirmar(titulo, texto, txtOk, peligro) {
+  return dialogo({ titulo, texto, botones: [{ id: 'cancelar', txt: 'Cancelar' }, { id: 'ok', txt: txtOk || 'Aceptar', clase: peligro ? 'prim peligro-fondo' : 'prim' }] })
+    .then(r => r.boton === 'ok');
+}
+function campoFecha(nombre, etiqueta, valor, requerido, ayuda) {
+  return `<div class="dlg-campo"><label for="dlg-${nombre}">${esc(etiqueta)}</label>
+    <input type="date" id="dlg-${nombre}" name="${nombre}" value="${esc(valor || '')}" ${requerido ? 'required' : ''}>
+    ${ayuda ? `<p class="peq suave" style="margin-top:4px">${esc(ayuda)}</p>` : ''}</div>`;
+}
+
+/* ---------- Navegación ---------- */
+const RAICES = ['inicio', 'lista', 'estadisticas', 'ajustes'];
+const TITULOS = { inicio: 'Suscripciones', lista: 'Mis suscripciones', estadisticas: 'Estadísticas', ajustes: 'Ajustes', ayuda: 'Ayuda' };
+const pila = [{ p: 'inicio' }];
+const actual = () => pila[pila.length - 1];
+
+function mostrar() {
+  const { p, params } = actual();
+  $$('.pantalla').forEach(s => { s.hidden = s.id !== 'p-' + p; });
+  const raiz = pila.length === 1;
+  $('#btnAtras').hidden = raiz;
+  document.body.classList.toggle('sin-tabs', !raiz);
+  $('#fab').hidden = !(p === 'inicio' || p === 'lista');
+  $$('#tabs button').forEach(b => b.classList.toggle('activo', b.dataset.tab === p));
+  $('#titulo').textContent = TITULOS[p] || '';
+  const render = { inicio: renderInicio, lista: renderLista, ficha: renderFicha, editor: renderEditor, estadisticas: renderEstadisticas, ajustes: renderAjustes, listas: renderListas, ayuda: renderAyuda }[p];
+  if (render) render(params || {});
+  $('#contenido').scrollTop = (actual().scroll || 0);
+}
+async function ir(p, params) {
+  actual().scroll = $('#contenido').scrollTop;
+  pila.push({ p, params });
+  await empujar();
+  mostrar();
+}
+function reemplazar(p, params) { pila[pila.length - 1] = { p, params }; mostrar(); }
+function irTab(p) { pila.length = 0; pila.push({ p }); mostrar(); $('#contenido').scrollTop = 0; }
+async function atras() { if (esperaAtras) { await esperaAtras; esperaAtras = null; } history.back(); }
+
+async function atrasReal() {
+  if (pila.length <= 1) return;
+  if (actual().p === 'editor' && editorSucio()) {
+    await empujar();
+    const r = await dialogo({
+      titulo: '¿Guardar los cambios?', columna: true,
+      botones: [{ id: 'guardar', txt: 'Guardar', clase: 'prim' }, { id: 'descartar', txt: 'Descartar cambios', clase: 'peligro' }, { id: 'cancelar', txt: 'Seguir editando' }],
+    });
+    if (r.boton === 'guardar') guardarEditor();
+    else if (r.boton === 'descartar') { ed = null; atras(); }
+    return;
+  }
+  pila.pop();
+  mostrar();
+}
+
+$('#btnAtras').addEventListener('click', atras);
+$$('#tabs button').forEach(b => b.addEventListener('click', () => irTab(b.dataset.tab)));
+$('#fab').addEventListener('click', () => ir('editor', {}));
+
+/* ---------- Inicio ---------- */
+function renderInicio() {
+  const el = $('#p-inicio');
+  const hoy = F.hoy();
+  const todas = subs();
+  if (!todas.length) {
+    el.innerHTML = `<div class="vacio"><div class="grande">🧾</div>
+      <p><b>Aún no hay suscripciones.</b></p>
+      <p class="peq">Añade las que tienes ahora: Netflix, Spotify, el gimnasio, la nube…</p>
+      <p><button class="btn prim" id="primera">＋ Añadir la primera</button></p>
+      <p><button class="btn" id="csvIni">Importar CSV (Notion)</button><input type="file" id="csvIniArchivo" accept=".csv,text/csv,text/plain" hidden></p>
+      ${A.url ? '<p><button class="btn" id="restaurarIni">Restaurar desde Drive</button></p>' : ''}</div>`;
+    $('#primera').onclick = () => ir('editor', {});
+    $('#csvIni').onclick = () => $('#csvIniArchivo').click();
+    $('#csvIniArchivo').onchange = importarCSV;
+    if (A.url) $('#restaurarIni').onclick = restaurar;
+    return;
+  }
+  const activas = todas.filter(S.pagando);
+  const mensual = activas.reduce((t, s) => t + S.mensual(s), 0);
+  const cuenta = {};
+  todas.forEach(s => { cuenta[s.estado] = (cuenta[s.estado] || 0) + 1; });
+
+  // Avisos
+  const avisos = [];
+  const lim = F.sumarDias(hoy, A.diasAviso);
+  const nov = novedades();
+  if (nov.length) avisos.push(`<div class="aviso info"><span class="ico">🔔</span><div style="flex:1">${nov.map(esc).join('<br>')}<br><button class="btn" id="vistoNov" style="margin-top:8px;padding:6px 12px">Entendido</button></div></div>`);
+  for (const s of todas) {
+    if (s.estado === 'prueba' && F.valida(s.finPrueba) && s.finPrueba <= lim)
+      avisos.push(aviso(s, 'importante', '⏳', `La prueba de <b>${esc(s.nombre)}</b> termina ${F.relativa(s.finPrueba, hoy)} (${F.corta(s.finPrueba)}). Después: ${esc(precioTexto(s))}.`));
+    else if (s.estado === 'cancelada' && F.valida(s.finAcceso) && s.finAcceso <= lim)
+      avisos.push(aviso(s, 'info', '🚪', `<b>${esc(s.nombre)}</b>: el acceso termina ${F.relativa(s.finAcceso, hoy)} (${F.corta(s.finAcceso)}).`));
+    else if (s.estado === 'pausada' && F.valida(s.reanuda) && s.reanuda <= lim)
+      avisos.push(aviso(s, 'info', '▶️', `<b>${esc(s.nombre)}</b> se reanuda ${F.relativa(s.reanuda, hoy)} y vuelve a cobrar ${esc(precioTexto(s))}.`));
+    else if (s.estado === 'activa' && !F.valida(s.proximoCobro))
+      avisos.push(aviso(s, 'info', '📅', `<b>${esc(s.nombre)}</b> no tiene fecha de próximo cobro.`));
+    else if (s.estado === 'activa' && (s.unidad === 'año' || (s.unidad === 'mes' && s.n >= 3)) && s.proximoCobro <= lim)
+      avisos.push(aviso(s, 'importante', '💶', `Cobro ${P.nombre(s.n, s.unidad).toLowerCase()} de <b>${esc(s.nombre)}</b>: ${euros(S.importe(s))} ${F.relativa(s.proximoCobro, hoy)} (${F.corta(s.proximoCobro)}).`));
+  }
+  if (A.url && A.error && Sync.pendientes()) avisos.push(`<button class="aviso importante" id="avisoSync"><span class="ico">☁</span><div>No se ha podido enviar la copia a Drive (${esc(A.error)}). Toca para reintentar.</div></button>`);
+
+  // Próximos cobros (30 días)
+  const fin = F.sumarDias(hoy, 30);
+  let cobros = [];
+  todas.filter(s => ['activa', 'prueba', 'pausada'].includes(s.estado)).forEach(s => { cobros = cobros.concat(S.cobros(s, hoy, fin, hoy)); });
+  cobros.sort((a, b) => a.fecha < b.fecha ? -1 : a.fecha > b.fecha ? 1 : b.importe - a.importe);
+  const total30 = cobros.reduce((t, c) => t + c.importe, 0);
+  let htmlCobros = '';
+  let diaAnt = null;
+  const porDia = {};
+  cobros.forEach(c => { porDia[c.fecha] = (porDia[c.fecha] || 0) + c.importe; });
+  for (const c of cobros) {
+    if (c.fecha !== diaAnt) {
+      htmlCobros += `<div class="dia-cobro"><span>${F.conDia(c.fecha, hoy)}</span><span>${euros(porDia[c.fecha])}</span></div>`;
+      diaAnt = c.fecha;
+    }
+    htmlCobros += `<button class="cobro" data-id="${c.s.id}">${avatar(c.s)}<span class="nom">${esc(c.s.nombre)}${c.s.estado === 'prueba' ? ' <span class="peq e-prueba">(fin de la prueba)</span>' : ''}</span><span class="imp">${euros(c.importe)}</span></button>`;
+  }
+
+  el.innerHTML = `
+    <div class="tarjeta">
+      <div class="resumen">
+        <div><div class="cifra">${euros(mensual)}</div><div class="cifra-et">al mes</div></div>
+        <div><div class="cifra">${eurosRedondo(mensual * 12)}</div><div class="cifra-et">al año</div></div>
+      </div>
+      <div class="estados-mini">${ORDEN_ESTADOS.filter(e => cuenta[e]).map(e => `<button class="insignia ${ESTADOS[e].clase}" data-estado="${e}">${cuenta[e]} ${ESTADOS[e].nombre.toLowerCase()}${cuenta[e] > 1 && e !== 'prueba' ? 's' : ''}</button>`).join('')}</div>
+    </div>
+    ${avisos.length ? `<div class="seccion-titulo">Avisos</div>${avisos.join('')}` : ''}
+    <div class="seccion-titulo">Próximos 30 días · ${euros(total30)}</div>
+    <div class="tarjeta">${htmlCobros || '<p class="suave peq" style="margin:0">No hay cobros previstos en los próximos 30 días.</p>'}</div>`;
+
+  $$('[data-id]', el).forEach(b => b.onclick = () => ir('ficha', { id: b.dataset.id }));
+  $$('[data-estado]', el).forEach(b => b.onclick = () => { filtro.estado = b.dataset.estado; irTab('lista'); });
+  if ($('#vistoNov')) $('#vistoNov').onclick = () => { localStorage.removeItem(CLAVE_NOV); renderInicio(); };
+  if ($('#avisoSync')) $('#avisoSync').onclick = () => enviarAhora(false);
+}
+function aviso(s, clase, ico, html) {
+  return `<button class="aviso ${clase}" data-id="${s.id}"><span class="ico">${ico}</span><div>${html}</div></button>`;
+}
+
+/* ---------- Lista ---------- */
+const filtro = { estado: 'actuales', categoria: '', orden: 'cobro', texto: '' };
+function fechaOrden(s) {
+  switch (s.estado) {
+    case 'activa': return s.proximoCobro || '9999';
+    case 'prueba': return s.finPrueba || '9999';
+    case 'pausada': return s.reanuda || '9998';
+    case 'cancelada': return s.finAcceso || '9999';
+    default: return '9999z';
+  }
+}
+function renderLista() {
+  const todas = subs();
+  const cuenta = { actuales: 0, todas: todas.length };
+  todas.forEach(s => { cuenta[s.estado] = (cuenta[s.estado] || 0) + 1; if (s.estado !== 'finalizada') cuenta.actuales++; });
+  const chips = [['actuales', 'Actuales'], ...ORDEN_ESTADOS.map(e => [e, ESTADOS[e].plural]), ['todas', 'Todas']];
+  $('#chipsEstado').innerHTML = chips.filter(([k]) => k === 'actuales' || k === 'todas' || cuenta[k] || filtro.estado === k)
+    .map(([k, t]) => `<button class="chip ${filtro.estado === k ? 'activo' : ''}" data-k="${k}">${t}<small>${cuenta[k] || 0}</small></button>`).join('');
+  $$('#chipsEstado .chip').forEach(b => b.onclick = () => { filtro.estado = b.dataset.k; renderLista(); });
+  const usadas = new Set(todas.map(s => s.categoria));
+  $('#filtroCategoria').innerHTML = `<option value="">Todos los tipos</option>` +
+    D.categorias.filter(c => usadas.has(c.id)).map(c => `<option value="${c.id}" ${filtro.categoria === c.id ? 'selected' : ''}>${esc(c.icono + ' ' + c.nombre)}</option>`).join('');
+  $('#orden').value = filtro.orden;
+  if ($('#buscar').value !== filtro.texto) $('#buscar').value = filtro.texto;
+
+  const q = sinTildes(filtro.texto.trim());
+  let lista = todas.filter(s => {
+    if (filtro.estado === 'actuales' && s.estado === 'finalizada') return false;
+    if (!['actuales', 'todas'].includes(filtro.estado) && s.estado !== filtro.estado) return false;
+    if (filtro.categoria && s.categoria !== filtro.categoria) return false;
+    if (q && !sinTildes([s.nombre, s.entidad, s.notas, s.cuenta, categoria(s.categoria).nombre].join(' ')).includes(q)) return false;
+    return true;
+  });
+  const cmp = {
+    cobro: (a, b) => fechaOrden(a) < fechaOrden(b) ? -1 : fechaOrden(a) > fechaOrden(b) ? 1 : a.nombre.localeCompare(b.nombre, 'es'),
+    importe: (a, b) => S.mensual(b) - S.mensual(a),
+    nombre: (a, b) => a.nombre.localeCompare(b.nombre, 'es', { sensitivity: 'base' }),
+    alta: (a, b) => (b.alta || '').localeCompare(a.alta || ''),
+  }[filtro.orden];
+  lista.sort(cmp);
+  const total = lista.filter(S.pagando).reduce((t, s) => t + S.mensual(s), 0);
+  const hoy = F.hoy();
+  $('#lista').innerHTML = lista.length ? lista.map(s => `
+    <button class="item ${s.estado === 'finalizada' ? 'apagada' : ''}" data-id="${s.id}">
+      ${avatar(s)}
+      <div class="cuerpo"><div class="nom">${esc(s.nombre)}</div><div class="sub">${s.estado !== 'activa' ? `<span class="${ESTADOS[s.estado].clase}">●</span> ` : ''}${s.entidad ? esc(s.entidad) + ' · ' : ''}${esc(S.situacion(s, hoy))}</div></div>
+      <div class="der"><div class="imp">${euros(S.importe(s))}</div><div class="per">${esc(P.sufijo(s.n, s.unidad))}</div></div>
+    </button>`).join('') +
+    (total ? `<p class="peq suave centro">${lista.length} ${lista.length === 1 ? 'suscripción' : 'suscripciones'} · activas: ${euros(total)} al mes</p>` : '')
+    : `<div class="vacio"><div class="grande">🔍</div><p>${todas.length ? 'No hay suscripciones con estos filtros.' : 'Aún no hay suscripciones.'}</p></div>`;
+  $$('#lista .item').forEach(b => b.onclick = () => ir('ficha', { id: b.dataset.id }));
+}
+$('#buscar').addEventListener('input', e => { filtro.texto = e.target.value; renderLista(); });
+$('#filtroCategoria').addEventListener('change', e => { filtro.categoria = e.target.value; renderLista(); });
+$('#orden').addEventListener('change', e => { filtro.orden = e.target.value; renderLista(); });
+
+/* ---------- Ficha ---------- */
+function duracion(desde, hasta) {
+  const d1 = F.fecha(desde), d2 = F.fecha(hasta);
+  let meses = (d2.getFullYear() - d1.getFullYear()) * 12 + d2.getMonth() - d1.getMonth();
+  if (d2.getDate() < d1.getDate()) meses--;
+  if (meses < 1) { const d = F.dias(desde, hasta); return d + (d === 1 ? ' día' : ' días'); }
+  const a = Math.floor(meses / 12), m = meses % 12;
+  return [a ? a + (a === 1 ? ' año' : ' años') : '', m ? m + (m === 1 ? ' mes' : ' meses') : ''].filter(Boolean).join(' y ');
+}
+function renderFicha({ id }) {
+  const s = D.subs[id];
+  const el = $('#p-ficha');
+  if (!s) { el.innerHTML = '<div class="vacio">Esta suscripción ya no existe.</div>'; return; }
+  $('#titulo').textContent = s.nombre;
+  const hoy = F.hoy();
+  const cat = categoria(s.categoria), met = metodo(s.metodo);
+  const mensual = S.mensual(s);
+  let equivalente = '';
+  if (s.unidad === 'mes' && s.n === 1) equivalente = eurosRedondo(mensual * 12) + ' al año';
+  else equivalente = '≈ ' + euros(mensual) + ' al mes · ' + eurosRedondo(mensual * 12) + ' al año';
+
+  const acciones = {
+    activa: [['pausada', '⏸ Pausar'], ['cancelada', '🚪 Darme de baja']],
+    prueba: [['activa', '✔ Ya es de pago'], ['cancelada', '🚪 Cancelar la prueba']],
+    pausada: [['activa', '▶ Reanudar'], ['cancelada', '🚪 Darme de baja']],
+    cancelada: [['anular', '↩ Anular la baja'], ['finalizada', '■ Ya ha terminado']],
+    finalizada: [['activa', '↻ Volver a darme de alta'], ['prueba', '⏳ Nueva prueba']],
+  }[s.estado];
+
+  const datos = [];
+  if (s.estado === 'activa') datos.push(['Próximo cobro', F.valida(s.proximoCobro) ? F.ddmmaaaa(s.proximoCobro) + ' (' + F.relativa(s.proximoCobro, hoy) + ')' : '—']);
+  if (s.estado === 'prueba') datos.push(['Fin de la prueba', F.ddmmaaaa(s.finPrueba) + ' (' + F.relativa(s.finPrueba, hoy) + ')']);
+  if (s.estado === 'pausada') datos.push(['Se reanuda', F.valida(s.reanuda) ? F.ddmmaaaa(s.reanuda) : 'Sin fecha']);
+  if (s.estado === 'cancelada') datos.push(['Acceso hasta', F.ddmmaaaa(s.finAcceso) + ' (' + F.relativa(s.finAcceso, hoy) + ')']);
+  if (s.estado === 'finalizada') datos.push(['Terminó', F.ddmmaaaa(s.estadoDesde)]);
+  datos.push(['Periodicidad', P.nombre(s.n, s.unidad)]);
+  if (s.entidad) datos.push(['Entidad', s.entidad]);
+  datos.push(['Tipo', cat.icono + ' ' + cat.nombre]);
+  if (met) datos.push(['Pago', met.nombre]);
+  if (s.cuenta) datos.push(['Cuenta', s.cuenta]);
+  if (F.valida(s.alta)) {
+    datos.push(['Alta', F.ddmmaaaa(s.alta)]);
+    const hasta = s.estado === 'finalizada' && F.valida(s.estadoDesde) ? s.estadoDesde : hoy;
+    if (s.alta <= hasta) datos.push([s.estado === 'finalizada' ? 'Duró' : 'Desde hace', duracion(s.alta, hasta)]);
+    datos.push(['Pagado (aprox.)', euros(S.pagado(s, hoy))]);
+  }
+  if (s.estado === 'finalizada') { const ah = S.ahorro(s, hoy); if (ah > 0) datos.push(['Ahorrado desde la baja', euros(ah)]); }
+
+  const precios = S.precios(s);
+  const htmlPrecios = precios.map((p, i) => {
+    let dif = '';
+    if (i > 0) {
+      const ant = precios[i - 1].importe, pct = ant ? (p.importe - ant) / ant * 100 : 0;
+      dif = ` <span class="${pct >= 0 ? 'sube' : 'baja'}">${pct >= 0 ? '+' : ''}${pct.toFixed(1).replace('.', ',')} %</span>`;
+    }
+    return `<li><span>${i === 0 ? 'Desde el alta' : 'Desde el ' + F.ddmmaaaa(p.desde)}</span><span>${euros(p.importe)}${dif}${precios.length > 1 ? ` <button class="btn-mini" data-borrar-precio="${i}" aria-label="Borrar este precio">✕</button>` : ''}</span></li>`;
+  }).reverse().join('');
+  const htmlEstados = S.historial(s).map(h => `<li><span>${F.ddmmaaaa(h.fecha)}</span><span>${insignia(h.estado)}${h.auto ? ' <span class="peq suave">auto</span>' : ''}</span></li>`).reverse().join('');
+
+  el.innerHTML = `
+    <div class="tarjeta">
+      <div class="cabecera-ficha">${avatar(s, 'grande')}<div><h2>${esc(s.nombre)}</h2>${s.entidad ? `<div class="suave peq" style="margin:-2px 0 6px">${esc(s.entidad)}</div>` : ''}${insignia(s.estado)}</div></div>
+      <div class="precio-grande">${euros(S.importe(s))} <small>${esc(P.sufijo(s.n, s.unidad))}</small></div>
+      <div class="suave peq">${equivalente}</div>
+      <p style="margin:12px 0 0">${esc(S.situacion(s, hoy))}</p>
+    </div>
+    <div class="tarjeta"><h2>Estado</h2><div class="acciones-estado">${acciones.map(([e, t]) => `<button class="btn" data-a="${e}">${t}</button>`).join('')}</div></div>
+    <div class="tarjeta"><dl class="datos" style="margin:0">${datos.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>
+      ${s.url ? `<p style="margin:14px 0 0"><a href="${esc(s.url)}" target="_blank" rel="noopener">Gestionar o dar de baja ↗</a></p>` : ''}</div>
+    ${s.notas ? `<div class="tarjeta"><h2>Notas</h2><div class="notas">${esc(s.notas)}</div></div>` : ''}
+    <div class="tarjeta"><h2>Historial de precios</h2><ul class="historial">${htmlPrecios}</ul>
+      <button class="btn ancho" id="cambiarPrecio" style="margin-top:10px">Cambio de precio</button></div>
+    <div class="tarjeta"><h2>Historial de estados</h2><ul class="historial">${htmlEstados}</ul></div>
+    <div class="botones"><button class="btn prim" id="editar">✏️ Editar</button><button class="btn peligro" id="borrar">🗑 Borrar</button></div>`;
+
+  $$('[data-a]', el).forEach(b => b.onclick = () => dialogoEstado(s, b.dataset.a));
+  $('#cambiarPrecio').onclick = () => dialogoPrecio(s);
+  $('#editar').onclick = () => ir('editor', { id: s.id });
+  $('#borrar').onclick = async () => {
+    if (!await confirmar('¿Borrar ' + s.nombre + '?', 'Se borra con todo su historial. Si solo la has dejado, mejor usa «Darme de baja»: así cuenta en el ahorro.', 'Borrar', true)) return;
+    delete D.subs[s.id];
+    guardarDatos();
+    Sync.marcarBorrado(s.id);
+    programarEnvio(); pintarNube();
+    toast('Borrada');
+    atras();
+  };
+  $$('[data-borrar-precio]', el).forEach(b => b.onclick = async ev => {
+    ev.stopPropagation();
+    const i = Number(b.dataset.borrarPrecio);
+    const p = precios[i];
+    if (!await confirmar('¿Quitar este precio del historial?', euros(p.importe) + (i === 0 ? ' (precio inicial)' : ' desde el ' + F.ddmmaaaa(p.desde)), 'Quitar')) return;
+    precios.splice(i, 1);
+    if (i === 0 && precios.length) precios[0].desde = s.alta || precios[0].desde;
+    s.precios = precios;
+    tocar(s);
+    renderFicha({ id });
+  });
+}
+
+async function anularBaja(s) {
+  const h = S.historial(s);
+  const i = h.map(x => x.estado).lastIndexOf('cancelada');
+  const prev = i > 0 ? h[i - 1] : null;
+  const vuelve = prev ? prev.estado : 'activa';
+  const txt = vuelve === 'prueba' ? 'Vuelve a estar en prueba hasta el ' + F.ddmmaaaa(s.finAcceso) + '.'
+    : vuelve === 'pausada' ? 'Vuelve a estar pausada.'
+    : 'Vuelve a estar activa. Próximo cobro: ' + F.ddmmaaaa(s.finAcceso || s.proximoCobro) + '.';
+  if (!await confirmar('¿Anular la baja?', txt, 'Anular la baja')) return;
+  if (i >= 0) s.historial = s.historial.filter(x => !(x.t === h[i].t && x.fecha === h[i].fecha && x.estado === 'cancelada'));
+  s.estado = vuelve;
+  s.estadoDesde = prev ? prev.fecha : F.hoy();
+  if (vuelve === 'prueba') s.finPrueba = s.finAcceso;
+  if (vuelve === 'activa' && F.valida(s.finAcceso)) { s.proximoCobro = s.finAcceso; s.ancla = s.ancla || Number(s.finAcceso.slice(8)); }
+  delete s.finAcceso;
+  S.actualizar(s, F.hoy());
+  tocar(s);
+  toast('Baja anulada');
+  renderFicha({ id: s.id });
+}
+
+async function dialogoEstado(s, destino) {
+  if (destino === 'anular') return anularBaja(s);
+  const hoy = F.hoy();
+  let html = '', titulo = '', ok = 'Guardar';
+  switch (destino) {
+    case 'activa': {
+      let prox = hoy;
+      if (s.estado === 'prueba' && F.valida(s.finPrueba)) prox = s.finPrueba > hoy ? hoy : s.finPrueba;
+      if (s.estado === 'pausada' && F.valida(s.proximoCobro)) prox = s.proximoCobro >= hoy ? s.proximoCobro : hoy;
+      titulo = { prueba: 'Pasa a ser de pago', pausada: 'Reanudar', finalizada: 'Volver a darme de alta' }[s.estado];
+      html = campoFecha('fecha', 'Desde', hoy, true) +
+        campoFecha('cobro', 'Próximo cobro', prox, true, 'A partir de esta fecha se calculan los cobros siguientes.');
+      if (s.estado === 'finalizada') html += `<div class="dlg-campo"><label>Importe (€)</label><input name="importe" inputmode="decimal" value="${importeTexto(S.importe(s))}" required></div>`;
+      break;
+    }
+    case 'prueba':
+      titulo = 'Nueva prueba gratuita';
+      html = campoFecha('fecha', 'Empieza', hoy, true) + campoFecha('fin', 'Termina', F.sumarDias(hoy, 30), true, 'Ese día se cobra si no la cancelas.');
+      break;
+    case 'pausada':
+      titulo = 'Pausar ' + s.nombre;
+      html = campoFecha('fecha', 'Desde', hoy, true) + campoFecha('fin', 'Se reanuda el (opcional)', '', false, 'Si pones fecha, ese día vuelve a estar activa y a cobrar.');
+      break;
+    case 'cancelada': {
+      const def = s.estado === 'prueba' ? s.finPrueba : s.estado === 'activa' ? s.proximoCobro : hoy;
+      titulo = s.estado === 'prueba' ? 'Cancelar la prueba' : 'Darme de baja';
+      html = campoFecha('fecha', 'Fecha de la baja', hoy, true) +
+        campoFecha('fin', 'Tengo acceso hasta', F.valida(def) && def >= hoy ? def : hoy, true, 'Ya no se cobra más. Si el acceso termina hoy, pasa directamente a «Finalizada».');
+      ok = 'Confirmar la baja';
+      break;
+    }
+    case 'finalizada':
+      titulo = 'Ya ha terminado';
+      html = campoFecha('fecha', 'Terminó el', F.valida(s.finAcceso) && s.finAcceso < hoy ? s.finAcceso : hoy, true);
+      break;
+  }
+  const r = await dialogo({
+    titulo, html, botones: [{ id: 'cancelar', txt: 'Cancelar' }, { id: 'ok', txt: ok, clase: 'prim' }],
+    validar: d => {
+      if ('fecha' in d && !F.valida(d.fecha)) return 'Falta la fecha.';
+      if ('cobro' in d && !F.valida(d.cobro)) return 'Falta la fecha del próximo cobro.';
+      if (destino === 'prueba' && (!F.valida(d.fin) || d.fin < d.fecha)) return 'La prueba tiene que terminar después de empezar.';
+      if (destino === 'cancelada' && !F.valida(d.fin)) return 'Pon hasta cuándo tienes acceso.';
+      if (destino === 'pausada' && d.fin && d.fin <= d.fecha) return 'La reanudación tiene que ser después de la pausa.';
+      if ('importe' in d && !(leerImporte(d.importe) >= 0)) return 'El importe no es válido.';
+      return '';
+    },
+  });
+  if (r.boton !== 'ok') return;
+  const d = r.datos;
+  const fecha = d.fecha || hoy;
+  switch (destino) {
+    case 'activa':
+      if (d.importe !== undefined) {
+        const imp = leerImporte(d.importe);
+        if (imp !== S.importe(s)) { s.precios = (s.precios || []).filter(p => p.desde !== fecha); s.precios.push({ desde: fecha, importe: imp }); }
+      }
+      S.cambiarEstado(s, 'activa', fecha);
+      s.proximoCobro = d.cobro; s.ancla = Number(d.cobro.slice(8));
+      delete s.finPrueba; delete s.reanuda; delete s.finAcceso;
+      break;
+    case 'prueba':
+      S.cambiarEstado(s, 'prueba', fecha); s.finPrueba = d.fin; delete s.finAcceso; delete s.reanuda;
+      break;
+    case 'pausada':
+      S.cambiarEstado(s, 'pausada', fecha); if (d.fin) s.reanuda = d.fin; else delete s.reanuda;
+      break;
+    case 'cancelada':
+      S.cambiarEstado(s, 'cancelada', fecha); s.finAcceso = d.fin;
+      if (s.estado === 'cancelada' && F.valida(s.proximoCobro) && s.proximoCobro > d.fin) s.proximoCobro = d.fin;
+      delete s.reanuda;
+      break;
+    case 'finalizada':
+      S.cambiarEstado(s, 'finalizada', fecha); delete s.reanuda;
+      break;
+  }
+  S.actualizar(s, hoy);
+  tocar(s);
+  toast(ESTADOS[s.estado].nombre);
+  renderFicha({ id: s.id });
+}
+
+async function dialogoPrecio(s, nuevo) {
+  const hoy = F.hoy();
+  const def = s.estado === 'activa' && F.valida(s.proximoCobro) ? s.proximoCobro : hoy;
+  const r = await dialogo({
+    titulo: 'Cambio de precio',
+    texto: 'Ahora: ' + euros(S.importe(s)) + ' ' + P.sufijo(s.n, s.unidad),
+    html: `<div class="dlg-campo"><label for="dlg-imp">Nuevo importe (€)</label><input id="dlg-imp" name="importe" inputmode="decimal" value="${nuevo != null ? importeTexto(nuevo) : ''}" required></div>` +
+      campoFecha('desde', 'Desde', def, true, 'Normalmente, el próximo cobro.'),
+    botones: [{ id: 'cancelar', txt: 'Cancelar' }, { id: 'ok', txt: 'Guardar', clase: 'prim' }],
+    validar: d => !(leerImporte(d.importe) >= 0) ? 'El importe no es válido.' : !F.valida(d.desde) ? 'Falta la fecha.' : '',
+  });
+  if (r.boton !== 'ok') return false;
+  const imp = leerImporte(r.datos.importe);
+  s.precios = (s.precios || []).filter(p => p.desde !== r.datos.desde);
+  s.precios.push({ desde: r.datos.desde, importe: imp });
+  tocar(s);
+  if (actual().p === 'ficha') renderFicha({ id: s.id });
+  toast('Precio actualizado');
+  return true;
+}
+
+/* ---------- Editor ---------- */
+let ed = null; // { s (copia), nueva, foto }
+function valoresEditor() {
+  const f = $('#p-editor');
+  if (!f.querySelector('#e-nombre')) return '';
+  return JSON.stringify($$('input, select, textarea', f).map(i => i.value)) + '|' + ed.s.icono + '|' + ed.s.color + '|' + ed.estado;
+}
+function editorSucio() { return !!ed && valoresEditor() !== ed.foto; }
+
+function renderEditor({ id }) {
+  const hoy = F.hoy();
+  const nueva = !id;
+  const s = nueva
+    ? { id: S.nuevoId(), nombre: '', categoria: D.categorias[0].id, icono: '', color: COLORES[Math.floor(Math.random() * COLORES.length)], n: 1, unidad: 'mes', metodo: D.metodos[0].id, alta: hoy, proximoCobro: F.sumarMeses(hoy, 1), precios: [], historial: [] }
+    : clonar(D.subs[id]);
+  ed = { s, nueva, estado: nueva ? 'activa' : s.estado };
+  $('#titulo').textContent = nueva ? 'Nueva suscripción' : 'Editar';
+  const el = $('#p-editor');
+  const optsCat = D.categorias.map(c => `<option value="${c.id}" ${c.id === s.categoria ? 'selected' : ''}>${esc(c.icono + ' ' + c.nombre)}</option>`).join('');
+  const optsMet = `<option value="">—</option>` + D.metodos.map(m => `<option value="${m.id}" ${m.id === s.metodo ? 'selected' : ''}>${esc(m.nombre)}</option>`).join('');
+  el.innerHTML = `
+    <div class="vista-previa"><div id="e-avatar"></div><div class="suave peq">Toca un icono y un color</div></div>
+    <div class="campo"><label for="e-nombre">Nombre</label><input id="e-nombre" value="${esc(s.nombre)}" placeholder="Netflix, Spotify, gimnasio…" autocomplete="off" enterkeyhint="next"></div>
+    <div class="campo"><label for="e-entidad">Entidad (opcional)</label><input id="e-entidad" value="${esc(s.entidad || '')}" list="e-entidades" placeholder="Empresa u organización: Cruz Roja, Movistar…" autocomplete="off">
+      <datalist id="e-entidades">${[...new Set(subs().map(x => x.entidad).filter(Boolean))].sort((x, y) => x.localeCompare(y, 'es')).map(x => `<option value="${esc(x)}">`).join('')}</datalist></div>
+    <div class="campo"><span class="et">Icono</span><div class="iconos" id="e-iconos"></div></div>
+    <div class="campo"><span class="et">Color</span><div class="colores" id="e-colores"></div></div>
+    <div class="campo"><label for="e-categoria">Tipo</label><select id="e-categoria">${optsCat}</select></div>
+    <div class="dos">
+      <div class="campo"><label for="e-importe">${nueva ? 'Importe' : 'Importe actual'}</label><div class="importe-campo"><input id="e-importe" inputmode="decimal" value="${nueva ? '' : importeTexto(S.importe(s))}" placeholder="0,00"></div></div>
+      <div class="campo"><label for="e-n">Cada</label><div class="periodo"><input id="e-n" type="number" min="1" max="60" inputmode="numeric" value="${s.n}"><select id="e-unidad">
+        <option value="semana" ${s.unidad === 'semana' ? 'selected' : ''}>semanas</option><option value="mes" ${s.unidad === 'mes' ? 'selected' : ''}>meses</option><option value="año" ${s.unidad === 'año' ? 'selected' : ''}>años</option></select></div></div>
+    </div>
+    <div class="atajos" id="e-atajos" style="margin:-6px 0 14px"></div>
+    ${nueva ? `<div class="campo"><span class="et">Estado</span><div class="estado-opciones" id="e-estados">${ORDEN_ESTADOS.map(e => `<button type="button" class="${ESTADOS[e].clase}" data-e="${e}">${ESTADOS[e].nombre}</button>`).join('')}</div></div>`
+      : `<div class="campo"><span class="et">Estado</span>${insignia(s.estado)} <span class="peq suave">· se cambia desde la ficha</span></div>`}
+    <div id="e-fechas"></div>
+    <div class="dos">
+      <div class="campo"><label for="e-alta">Fecha de alta</label><input id="e-alta" type="date" value="${esc(s.alta || '')}"></div>
+      <div class="campo"><label for="e-metodo">Pago con</label><select id="e-metodo">${optsMet}</select></div>
+    </div>
+    <div class="campo"><label for="e-cuenta">Cuenta (opcional)</label><input id="e-cuenta" value="${esc(s.cuenta || '')}" placeholder="Correo o usuario con el que te diste de alta" autocomplete="off"></div>
+    <div class="campo"><label for="e-url">Enlace para gestionar o darse de baja (opcional)</label><input id="e-url" type="url" inputmode="url" value="${esc(s.url || '')}" placeholder="https://…" autocomplete="off"></div>
+    <div class="campo"><label for="e-notas">Notas</label><textarea id="e-notas" placeholder="Plan, con quién la compartes, condiciones…">${esc(s.notas || '')}</textarea></div>
+    <div class="barra-guardar"><button class="btn" id="e-cancelar">Cancelar</button><button class="btn prim" id="e-guardar">Guardar</button></div>`;
+
+  const pintarAvatar = () => { $('#e-avatar').innerHTML = avatar(Object.assign({}, s, { categoria: $('#e-categoria').value }), 'grande'); };
+  const pintarIconos = () => {
+    const cat = categoria($('#e-categoria').value);
+    const lista = [cat.icono, ...ICONOS.filter(i => i !== cat.icono)];
+    const propio = s.icono && !lista.includes(s.icono) ? s.icono : '';
+    $('#e-iconos').innerHTML = lista.map(i => `<button type="button" class="${(s.icono || cat.icono) === i ? 'activo' : ''}" data-i="${i}">${i}</button>`).join('') +
+      `<input id="e-icono-propio" maxlength="4" placeholder="otro" value="${esc(propio)}" aria-label="Otro emoji">`;
+    $$('#e-iconos button').forEach(b => b.onclick = () => { s.icono = b.dataset.i === cat.icono ? '' : b.dataset.i; pintarIconos(); pintarAvatar(); });
+    $('#e-icono-propio').oninput = e => { const v = e.target.value.trim(); s.icono = v; $$('#e-iconos button').forEach(b => b.classList.toggle('activo', !v && b.dataset.i === (s.icono || cat.icono))); pintarAvatar(); };
+  };
+  $('#e-colores').innerHTML = COLORES.map(c => `<button type="button" style="background:${c}" data-c="${c}" aria-label="Color"></button>`).join('');
+  const pintarColores = () => $$('#e-colores button').forEach(b => b.classList.toggle('activo', b.dataset.c === s.color));
+  $$('#e-colores button').forEach(b => b.onclick = () => { s.color = b.dataset.c; pintarColores(); pintarAvatar(); });
+  $('#e-categoria').onchange = () => { pintarIconos(); pintarAvatar(); };
+
+  const ATAJOS = [['Mensual', 1, 'mes'], ['Anual', 1, 'año'], ['Trimestral', 3, 'mes'], ['Semestral', 6, 'mes'], ['Semanal', 1, 'semana']];
+  const pintarAtajos = () => {
+    const n = Number($('#e-n').value), u = $('#e-unidad').value;
+    $('#e-atajos').innerHTML = ATAJOS.map(([t, an, au]) => `<button type="button" class="${an === n && au === u ? 'activo' : ''}" data-n="${an}" data-u="${au}">${t}</button>`).join('');
+    $$('#e-atajos button').forEach(b => b.onclick = () => { $('#e-n').value = b.dataset.n; $('#e-unidad').value = b.dataset.u; pintarAtajos(); });
+  };
+  $('#e-n').oninput = pintarAtajos; $('#e-unidad').onchange = pintarAtajos;
+
+  const pintarFechas = () => {
+    const e = ed.estado;
+    let h = '';
+    if (e === 'activa') h = `<div class="campo"><label for="e-cobro">Próximo cobro</label><input id="e-cobro" type="date" value="${esc(s.proximoCobro || '')}"><p class="ayuda">Los siguientes se calculan solos.</p></div>`;
+    if (e === 'prueba') h = `<div class="campo"><label for="e-finprueba">La prueba termina el</label><input id="e-finprueba" type="date" value="${esc(s.finPrueba || F.sumarDias(hoy, 30))}"><p class="ayuda">Ese día pasa a «Activa» y se cobra el importe de arriba, salvo que la canceles antes.</p></div>`;
+    if (e === 'pausada') h = `<div class="campo"><label for="e-reanuda">Se reanuda el (opcional)</label><input id="e-reanuda" type="date" value="${esc(s.reanuda || '')}"></div>`;
+    if (e === 'cancelada') h = `<div class="campo"><label for="e-finacceso">Tengo acceso hasta</label><input id="e-finacceso" type="date" value="${esc(s.finAcceso || s.proximoCobro || '')}"></div>`;
+    if (e === 'finalizada') h = `<div class="campo"><label for="e-fin">Terminó el</label><input id="e-fin" type="date" value="${esc(s.estadoDesde || hoy)}"></div>`;
+    $('#e-fechas').innerHTML = h;
+    $$('#e-estados button').forEach(b => b.classList.toggle('activo', b.dataset.e === e));
+  };
+  $$('#e-estados button').forEach(b => b.onclick = () => { ed.estado = b.dataset.e; pintarFechas(); });
+
+  pintarIconos(); pintarColores(); pintarAvatar(); pintarAtajos(); pintarFechas();
+  $('#e-cancelar').onclick = () => atras();
+  $('#e-guardar').onclick = guardarEditor;
+  ed.foto = valoresEditor();
+  if (nueva) setTimeout(() => $('#e-nombre').focus(), 80);
+}
+
+async function guardarEditor() {
+  if (!ed || ed.guardando) return;
+  const s = ed.s, hoy = F.hoy();
+  const v = id => { const el = $('#' + id); return el ? el.value.trim() : ''; };
+  const nombre = v('e-nombre');
+  const importe = leerImporte(v('e-importe'));
+  const n = Math.max(1, Math.min(60, parseInt(v('e-n'), 10) || 1));
+  const error = !nombre ? 'Falta el nombre.' : !(importe >= 0) ? 'Falta el importe (puede ser 0).' : '';
+  if (error) { toast(error); ($('#' + (!nombre ? 'e-nombre' : 'e-importe'))).focus(); return; }
+  const alta = F.valida(v('e-alta')) ? v('e-alta') : '';
+  const e = ed.estado;
+  const fechas = { cobro: v('e-cobro'), finPrueba: v('e-finprueba'), reanuda: v('e-reanuda'), finAcceso: v('e-finacceso'), fin: v('e-fin') };
+  const falta = (cond, id, txt) => { if (cond) { toast(txt); $('#' + id).focus(); } return cond; };
+  if (e === 'activa' && falta(!F.valida(fechas.cobro), 'e-cobro', 'Pon la fecha del próximo cobro.')) return;
+  if (e === 'prueba' && falta(!F.valida(fechas.finPrueba), 'e-finprueba', 'Pon cuándo termina la prueba.')) return;
+  if (e === 'cancelada' && falta(!F.valida(fechas.finAcceso), 'e-finacceso', 'Pon hasta cuándo tienes acceso.')) return;
+  if (e === 'finalizada' && falta(!F.valida(fechas.fin), 'e-fin', 'Pon cuándo terminó.')) return;
+  if (alta && e === 'finalizada' && fechas.fin < alta) { toast('No puede terminar antes del alta.'); return; }
+
+  // ¿Ha cambiado el importe de una suscripción que ya existía? Cambio de precio o corrección
+  let cambioPrecio = null; // { desde } o 'corregir'
+  if (!ed.nueva && Math.abs(importe - S.importe(D.subs[s.id])) > 0.004) {
+    ed.guardando = true;
+    try {
+      const anterior = S.importe(D.subs[s.id]);
+      const r = await dialogo({
+        titulo: 'Has cambiado el importe',
+        texto: euros(anterior) + ' → ' + euros(importe) + '. ¿Ha cambiado el precio o estabas corrigiendo un error?',
+        columna: true,
+        botones: [{ id: 'cambio', txt: 'Ha cambiado el precio', clase: 'prim' }, { id: 'corregir', txt: 'Corregir el importe (sin historial)' }, { id: 'cancelar', txt: 'Volver' }],
+      });
+      if (!r.boton) return;
+      if (r.boton === 'corregir') cambioPrecio = 'corregir';
+      else {
+        const def = e === 'activa' && F.valida(fechas.cobro) ? fechas.cobro : hoy;
+        const r2 = await dialogo({
+          titulo: 'Nuevo precio: ' + euros(importe), html: campoFecha('desde', 'Desde', def, true, 'Normalmente, el próximo cobro. Los cobros anteriores se calculan con el precio antiguo.'),
+          botones: [{ id: 'cancelar', txt: 'Volver' }, { id: 'ok', txt: 'Guardar', clase: 'prim' }],
+          validar: d => F.valida(d.desde) ? '' : 'Falta la fecha.',
+        });
+        if (r2.boton !== 'ok') return;
+        cambioPrecio = { desde: r2.datos.desde };
+      }
+    } finally { if (ed) ed.guardando = false; }
+  }
+
+  const periodoCambia = !ed.nueva && (s.n !== n || s.unidad !== v('e-unidad'));
+  s.nombre = nombre;
+  s.entidad = v('e-entidad');
+  s.categoria = v('e-categoria');
+  s.n = n; s.unidad = v('e-unidad');
+  s.metodo = v('e-metodo');
+  s.cuenta = v('e-cuenta');
+  const url = v('e-url');
+  s.url = url && !/^https?:\/\//i.test(url) ? 'https://' + url : url;
+  s.notas = $('#e-notas').value.trim();
+  s.alta = alta;
+
+  if (e === 'activa' && (s.proximoCobro !== fechas.cobro || periodoCambia || ed.nueva)) { s.proximoCobro = fechas.cobro; s.ancla = Number(fechas.cobro.slice(8)); }
+  if (e === 'prueba') s.finPrueba = fechas.finPrueba;
+  if (e === 'pausada') { if (F.valida(fechas.reanuda)) s.reanuda = fechas.reanuda; else delete s.reanuda; }
+  if (e === 'cancelada') s.finAcceso = fechas.finAcceso;
+
+  if (ed.nueva) {
+    const inicio = alta || hoy;
+    s.precios = [{ desde: inicio, importe }];
+    s.historial = [];
+    if (e === 'prueba' || e === 'activa') S.cambiarEstado(s, e, inicio);
+    else {
+      // estuvo activa desde el alta hasta ahora (o hasta que terminó)
+      S.cambiarEstado(s, 'activa', inicio);
+      S.cambiarEstado(s, e, e === 'finalizada' ? fechas.fin : (hoy > inicio ? hoy : inicio));
+    }
+    if (e === 'prueba') delete s.proximoCobro;
+    if (e === 'pausada' || e === 'finalizada') s.proximoCobro = inicio;
+    if (e === 'cancelada') s.proximoCobro = fechas.finAcceso;
+    if (e !== 'activa' && s.proximoCobro) s.ancla = Number(s.proximoCobro.slice(8));
+  } else {
+    if (e === 'finalizada' && fechas.fin !== s.estadoDesde) {
+      const ult = S.historial(s).pop();
+      if (ult && ult.estado === 'finalizada') { const o = s.historial.find(x => x.t === ult.t && x.fecha === ult.fecha); if (o) o.fecha = fechas.fin; }
+      s.estadoDesde = fechas.fin;
+    }
+    // el primer precio y el primer estado empiezan en el alta
+    const pr = S.precios(s);
+    if (pr.length && alta && pr[0].desde !== alta && (pr.length === 1 || alta < pr[1].desde)) { pr[0].desde = alta; s.precios = pr; }
+    const h = S.historial(s);
+    if (h.length && alta && h[0].fecha !== alta && (h.length === 1 || alta <= h[1].fecha)) { const o = s.historial.find(x => x.t === h[0].t && x.fecha === h[0].fecha); if (o) o.fecha = alta; }
+    if (cambioPrecio === 'corregir') { const p = S.precios(s); p[p.length - 1].importe = importe; s.precios = p; }
+    else if (cambioPrecio) { s.precios = S.precios(s).filter(p => p.desde !== cambioPrecio.desde); s.precios.push({ desde: cambioPrecio.desde, importe }); }
+  }
+  S.actualizar(s, hoy);
+  tocar(s);
+  const nueva = ed.nueva;
+  ed = null;
+  if (nueva) { toast('Añadida'); reemplazar('ficha', { id: s.id }); return; }
+  toast('Guardado');
+  atras();
+}
+
+/* ---------- Estadísticas ---------- */
+function barras(filas, formato) {
+  const max = Math.max(...filas.map(f => f.valor), 0.0001);
+  return `<div class="barras">${filas.map(f => `<div class="barra-fila"><div class="cab"><span>${esc(f.nombre)}</span><b>${formato(f.valor)}</b></div><div class="barra-fondo"><div class="barra-relleno" style="width:${(f.valor / max * 100).toFixed(1)}%;${f.color ? 'background:' + f.color : ''}"></div></div></div>`).join('')}</div>`;
+}
+function renderEstadisticas() {
+  const el = $('#p-estadisticas');
+  const hoy = F.hoy();
+  const todas = subs();
+  if (!todas.length) { el.innerHTML = '<div class="vacio"><div class="grande">📊</div><p>Cuando añadas suscripciones, aquí verás cuánto gastas.</p></div>'; return; }
+  const activas = todas.filter(S.pagando);
+  const mensual = activas.reduce((t, s) => t + S.mensual(s), 0);
+
+  // Por categoría y método (activas, al mes)
+  const agrupar = clave => {
+    const m = {};
+    activas.forEach(s => { const k = s[clave] || ''; m[k] = (m[k] || 0) + S.mensual(s); });
+    return Object.entries(m).sort((a, b) => b[1] - a[1]);
+  };
+  const porCat = agrupar('categoria').map(([k, v]) => { const c = categoria(k); return { nombre: c.icono + ' ' + c.nombre, valor: v }; });
+  const porEnt = activas.some(s => s.entidad) ? agrupar('entidad').map(([k, v]) => ({ nombre: k || 'Sin entidad', valor: v })) : [];
+  const porMet = agrupar('metodo').map(([k, v]) => ({ nombre: (metodo(k) || { nombre: 'Sin indicar' }).nombre, valor: v }));
+  const caras = activas.slice().sort((a, b) => S.mensual(b) - S.mensual(a)).slice(0, 6).map(s => ({ nombre: (s.icono || categoria(s.categoria).icono) + ' ' + s.nombre, valor: S.mensual(s), color: s.color }));
+
+  // Últimos 12 meses (cobros estimados) y próximos 12
+  const d = F.fecha(hoy);
+  const meses = [];
+  for (let i = 11; i >= 0; i--) {
+    const x = new Date(d.getFullYear(), d.getMonth() - i, 1, 12);
+    const ini = F.iso(x), fin = F.iso(new Date(x.getFullYear(), x.getMonth() + 1, 0, 12));
+    meses.push({ ini, fin, nombre: F.MESES_CORTOS[x.getMonth()], total: 0, futuro: 0 });
+  }
+  const desde12 = meses[0].ini, hasta12 = meses[11].fin, hasta = F.sumarDias(F.sumarMeses(hoy, 12), 0);
+  let pasado12 = 0, proximo12 = 0, añoPagado = 0, añoPrevisto = 0;
+  const año = hoy.slice(0, 4);
+  for (const s of todas) {
+    for (const c of S.cobros(s, desde12 < año + '-01-01' ? desde12 : año + '-01-01', hasta12 > hasta ? hasta12 : hasta, hoy)) {
+      const m = meses.find(x => c.fecha >= x.ini && c.fecha <= x.fin);
+      if (m) { if (c.futuro) m.futuro += c.importe; else m.total += c.importe; }
+      if (!c.futuro && c.fecha >= desde12) pasado12 += c.importe;
+      if (c.futuro && c.fecha <= hasta) proximo12 += c.importe;
+      if (c.fecha.slice(0, 4) === año) { if (c.futuro) añoPrevisto += c.importe; else añoPagado += c.importe; }
+    }
+  }
+  const maxMes = Math.max(...meses.map(m => m.total + m.futuro), 0.0001);
+  const columnas = meses.map(m => {
+    const tot = m.total + m.futuro;
+    return `<div class="columna"><div class="valor">${tot ? Math.round(tot) : ''}</div>
+      <div class="col futuro" style="height:${(m.futuro / maxMes * 100).toFixed(1)}%;border-radius:5px 5px 0 0;${m.futuro ? '' : 'display:none'}"></div>
+      <div class="col" style="height:${(m.total / maxMes * 100).toFixed(1)}%;${m.futuro ? 'border-radius:0 0 2px 2px' : ''}"></div>
+      <div class="mes">${m.nombre}</div></div>`;
+  }).join('');
+
+  // Ahorro por bajas
+  const terminadas = todas.filter(s => s.estado === 'finalizada').map(s => ({ s, ahorro: S.ahorro(s, hoy) })).filter(x => x.ahorro > 0).sort((a, b) => b.ahorro - a.ahorro);
+  const ahorroTotal = terminadas.reduce((t, x) => t + x.ahorro, 0);
+  const ahorroMes = todas.filter(s => s.estado === 'finalizada' || s.estado === 'cancelada').reduce((t, s) => t + S.mensual(s), 0);
+
+  // Cambios de precio
+  const cambios = [];
+  todas.forEach(s => { const p = S.precios(s); for (let i = 1; i < p.length; i++) cambios.push({ s, fecha: p[i].desde, de: p[i - 1].importe, a: p[i].importe }); });
+  cambios.sort((a, b) => b.fecha.localeCompare(a.fecha));
+
+  el.innerHTML = `
+    <div class="tarjeta"><h2>Ahora</h2><div class="kpis">
+      <div><div class="cifra">${euros(mensual)}</div><div class="cifra-et">al mes</div></div>
+      <div><div class="cifra">${eurosRedondo(mensual * 12)}</div><div class="cifra-et">al año</div></div>
+      <div><div class="cifra">${activas.length}</div><div class="cifra-et">activas</div></div>
+      <div><div class="cifra">${euros(activas.length ? mensual / activas.length : 0)}</div><div class="cifra-et">media al mes por suscripción</div></div>
+    </div></div>
+    <div class="tarjeta"><h2>Cobros por mes</h2>
+      <div class="columnas">${columnas}</div>
+      <p class="peq suave" style="margin:10px 0 0">Calculado con los precios y estados guardados. ${meses[11].futuro ? 'La parte clara del mes actual es lo que falta por cobrar. ' : ''}</p>
+      <div class="kpis" style="margin-top:12px">
+        <div><div class="cifra">${eurosRedondo(pasado12)}</div><div class="cifra-et">últimos 12 meses</div></div>
+        <div><div class="cifra">${eurosRedondo(proximo12)}</div><div class="cifra-et">próximos 12 meses (previsto)</div></div>
+        <div><div class="cifra">${eurosRedondo(añoPagado)}</div><div class="cifra-et">pagado en ${año}</div></div>
+        <div><div class="cifra">${eurosRedondo(añoPagado + añoPrevisto)}</div><div class="cifra-et">total previsto en ${año}</div></div>
+      </div></div>
+    ${porEnt.length ? `<div class="tarjeta"><h2>Por entidad (al mes)</h2>${barras(porEnt, euros)}</div>` : ''}
+    ${porCat.length ? `<div class="tarjeta"><h2>Por tipo (al mes)</h2>${barras(porCat, euros)}</div>` : ''}
+    ${caras.length ? `<div class="tarjeta"><h2>Las más caras (al mes)</h2>${barras(caras, euros)}</div>` : ''}
+    ${porMet.length ? `<div class="tarjeta"><h2>Por forma de pago (al mes)</h2>${barras(porMet, euros)}</div>` : ''}
+    <div class="tarjeta"><h2>Ahorro por bajas</h2>
+      ${ahorroMes ? `<p style="margin:0 0 10px">Las bajas te ahorran <b>${euros(ahorroMes)}</b> al mes (${eurosRedondo(ahorroMes * 12)} al año).</p>` : ''}
+      ${terminadas.length ? `<p class="peq suave" style="margin:0 0 8px">Ahorrado desde cada baja: ${euros(ahorroTotal)}</p>${barras(terminadas.map(x => ({ nombre: x.s.nombre, valor: x.ahorro })), euros)}` : (ahorroMes ? '' : '<p class="peq suave" style="margin:0">Cuando te des de baja de algo, aquí verás lo que ahorras.</p>')}
+    </div>
+    <div class="tarjeta"><h2>Cambios de precio</h2>
+      ${cambios.length ? `<ul class="historial">${cambios.map(c => { const pct = c.de ? (c.a - c.de) / c.de * 100 : 0; return `<li><span>${esc(c.s.nombre)}<br><span class="peq suave">${F.ddmmaaaa(c.fecha)}</span></span><span style="text-align:right">${euros(c.de)} → ${euros(c.a)}<br><span class="peq ${pct >= 0 ? 'sube' : 'baja'}">${pct >= 0 ? '+' : ''}${pct.toFixed(1).replace('.', ',')} %</span></span></li>`; }).join('')}</ul>`
+        : '<p class="peq suave" style="margin:0">Aún no hay cambios de precio. Se añaden desde la ficha con «Cambio de precio».</p>'}
+    </div>`;
+}
+
+/* ---------- Ajustes ---------- */
+function interruptor(id, marcado) { return `<label class="interruptor"><input type="checkbox" id="${id}" ${marcado ? 'checked' : ''}><span></span></label>`; }
+async function versionApp() {
+  try { const k = (await caches.keys()).find(x => x.startsWith('suscripciones-')); return k ? k.replace('suscripciones-', '') : '—'; } catch (e) { return '—'; }
+}
+function textoEstadoSync() {
+  if (!A.url) return '<span class="suave">Sin configurar. Los datos solo están en este móvil.</span>';
+  const n = Sync.pendientes();
+  const ult = Number(localStorage.getItem('susc-ultimo-envio') || 0);
+  if (A.error && n) return `<span class="mal">⚠ ${esc(A.error)} · ${n} pendiente${n > 1 ? 's' : ''}</span>`;
+  return `<span class="ok">✔ ${n ? n + ' cambio' + (n > 1 ? 's' : '') + ' pendiente' + (n > 1 ? 's' : '') : 'Todo enviado'}</span>${ult ? `<span class="suave"> · último envío: ${new Date(ult).toLocaleString('es-ES', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>` : ''}`;
+}
+function renderAjustes() {
+  const el = $('#p-ajustes');
+  el.innerHTML = `
+    <div class="tarjeta"><h2>General</h2>
+      <div class="opcion"><span>Tema</span><select id="a-tema"><option value="auto">Automático</option><option value="claro">Claro</option><option value="oscuro">Oscuro</option></select></div>
+      <div class="opcion"><span>Avisar con antelación<br><span class="peq suave">Fin de pruebas, cobros anuales…</span></span><select id="a-dias"><option value="3">3 días</option><option value="7">7 días</option><option value="14">14 días</option><option value="30">30 días</option></select></div>
+      <button class="opcion" id="a-cat"><span>Tipos</span><span class="suave">${D.categorias.length} ›</span></button>
+      <button class="opcion" id="a-met"><span>Formas de pago</span><span class="suave">${D.metodos.length} ›</span></button>
+    </div>
+    <div class="tarjeta"><h2>Copia en Drive (hoja de Google)</h2>
+      <div class="campo"><label for="a-url">URL del script (termina en /exec)</label><input id="a-url" type="url" value="${esc(A.url)}" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off"></div>
+      <div class="campo"><label for="a-clave">Clave (la de Codigo.gs; opcional)</label><input id="a-clave" value="${esc(A.clave)}" autocomplete="off"></div>
+      <div class="opcion"><span>Enviar los cambios automáticamente</span>${interruptor('a-auto', A.auto)}</div>
+      <div class="botones" style="margin-top:8px"><button class="btn" id="a-probar">Probar</button><button class="btn" id="a-enviar">Enviar todo</button></div>
+      <button class="btn ancho" id="a-restaurar" style="margin-top:8px">Restaurar desde Drive</button>
+      <div class="estado-sync" id="a-estado">${textoEstadoSync()}</div>
+      <p class="peq suave">El móvil manda: la hoja es una copia. Lo que cambies a mano en la hoja no vuelve al móvil. <a href="#" id="a-ayuda-drive">Cómo preparar la hoja</a></p>
+    </div>
+    <div class="tarjeta"><h2>Datos</h2>
+      <button class="opcion" id="a-csv-imp"><span>Importar CSV (Notion)<br><span class="peq suave">Añade las nuevas y actualiza las que se llamen igual</span></span><span class="suave">›</span></button>
+      <button class="opcion" id="a-csv-exp"><span>Exportar CSV</span><span class="suave">›</span></button>
+      <button class="opcion" id="a-exportar"><span>Exportar copia completa (JSON)</span><span class="suave">›</span></button>
+      <button class="opcion" id="a-importar"><span>Importar copia completa (JSON)</span><span class="suave">›</span></button>
+      <button class="opcion" id="a-borrar"><span class="peligro" style="color:var(--peligro)">Borrar los datos de este móvil</span><span class="suave">›</span></button>
+      <input type="file" id="a-archivo" accept="application/json,.json" hidden>
+      <input type="file" id="a-archivo-csv" accept=".csv,text/csv,text/plain" hidden>
+    </div>
+    <div class="tarjeta">
+      <button class="opcion" id="a-ayuda"><span>Ayuda</span><span class="suave">›</span></button>
+      <div class="opcion"><span>Versión</span><span class="suave" id="a-version">…</span></div>
+    </div>`;
+  $('#a-tema').value = A.tema;
+  $('#a-dias').value = String(A.diasAviso);
+  versionApp().then(v => { if ($('#a-version')) $('#a-version').textContent = v; });
+  $('#a-tema').onchange = e => { A.tema = e.target.value; guardarAjustes(); aplicarTema(); };
+  $('#a-dias').onchange = e => { A.diasAviso = Number(e.target.value); guardarAjustes(); };
+  $('#a-cat').onclick = () => ir('listas', { tipo: 'categorias' });
+  $('#a-met').onclick = () => ir('listas', { tipo: 'metodos' });
+  const leerDrive = () => {
+    const url = $('#a-url').value.trim(), clave = $('#a-clave').value.trim();
+    const cambioUrl = url !== A.url;
+    A.url = url; A.clave = clave; guardarAjustes(); pintarNube();
+    return cambioUrl;
+  };
+  $('#a-url').onchange = async () => {
+    const cambio = leerDrive();
+    if (cambio && A.url && !subs().length) {
+      if (await confirmar('¿Restaurar desde Drive?', 'Este móvil no tiene suscripciones. ¿Quieres traer las que haya en la hoja?', 'Restaurar')) restaurar();
+    } else if (cambio && A.url && subs().length) {
+      if (await confirmar('¿Enviar todo a la hoja?', 'Para que la hoja tenga todas las suscripciones de este móvil.', 'Enviar')) enviarAhora(false, true);
+    }
+  };
+  $('#a-clave').onchange = leerDrive;
+  $('#a-auto').onchange = e => { A.auto = e.target.checked; guardarAjustes(); programarEnvio(); };
+  $('#a-probar').onclick = async () => {
+    leerDrive();
+    if (!A.url) { toast('Pon primero la URL del script'); return; }
+    const est = $('#a-estado');
+    est.innerHTML = '<span class="suave">Probando…</span>';
+    try { const r = await Sync.probar({ url: A.url, clave: A.clave }); est.innerHTML = `<span class="ok">✔ Conectado con «${esc(r.hoja || 'la hoja')}» · ${r.filas || 0} suscripciones en la hoja</span>`; }
+    catch (e) { est.innerHTML = `<span class="mal">✖ ${esc(mensajeError(e))}</span>`; }
+  };
+  $('#a-enviar').onclick = () => { leerDrive(); enviarAhora(false, true); };
+  $('#a-restaurar').onclick = () => { leerDrive(); restaurar(); };
+  $('#a-ayuda-drive').onclick = e => { e.preventDefault(); ir('ayuda', { ancla: 'drive' }); };
+  $('#a-ayuda').onclick = () => ir('ayuda', {});
+  $('#a-exportar').onclick = exportar;
+  $('#a-importar').onclick = () => $('#a-archivo').click();
+  $('#a-archivo').onchange = importar;
+  $('#a-csv-imp').onclick = () => $('#a-archivo-csv').click();
+  $('#a-archivo-csv').onchange = importarCSV;
+  $('#a-csv-exp').onclick = exportarCSV;
+  $('#a-borrar').onclick = async () => {
+    if (!await confirmar('¿Borrar los datos de este móvil?', 'Se borran todas las suscripciones, tipos y formas de pago de este móvil. La hoja de Google no se toca.', 'Borrar todo', true)) return;
+    localStorage.removeItem(CLAVE_DATOS); localStorage.removeItem(CLAVE_NOV); Sync.vaciar();
+    cargar(); toast('Datos borrados'); irTab('inicio'); pintarNube();
+  };
+}
+
+/* Listas editables: categorías y formas de pago */
+function renderListas({ tipo }) {
+  const el = $('#p-listas');
+  const esCat = tipo === 'categorias';
+  $('#titulo').textContent = esCat ? 'Tipos' : 'Formas de pago';
+  const lista = D[tipo];
+  const campo = esCat ? 'categoria' : 'metodo';
+  const usos = id => subs().filter(s => s[campo] === id).length;
+  el.innerHTML = `<div class="tarjeta">${lista.map((x, i) => `
+    <div class="fila-lista">${esCat ? `<span class="ico">${esc(x.icono)}</span>` : ''}<span class="nom">${esc(x.nombre)}<br><span class="peq suave">${usos(x.id) || 'Ninguna'} ${usos(x.id) === 1 ? 'suscripción' : 'suscripciones'}</span></span>
+      <button data-sub="${i}" ${i === 0 ? 'disabled style="opacity:.3"' : ''} aria-label="Subir">↑</button>
+      <button data-ed="${i}" aria-label="Editar">✏️</button><button data-del="${i}" aria-label="Borrar">🗑</button></div>`).join('')}</div>
+    <button class="btn prim ancho" id="l-nueva">＋ ${esCat ? 'Nuevo tipo' : 'Nueva forma de pago'}</button>`;
+  const editar = async (x) => {
+    const r = await dialogo({
+      titulo: x ? 'Editar' : (esCat ? 'Nuevo tipo' : 'Nueva forma de pago'),
+      html: `<div class="dlg-campo"><label>Nombre</label><input name="nombre" value="${esc(x ? x.nombre : '')}" required maxlength="40"></div>` +
+        (esCat ? `<div class="dlg-campo"><label>Icono (un emoji)</label><input name="icono" value="${esc(x ? x.icono : '📦')}" maxlength="4" required style="width:90px;text-align:center;font-size:1.3rem"></div>` : ''),
+      botones: [{ id: 'cancelar', txt: 'Cancelar' }, { id: 'ok', txt: 'Guardar', clase: 'prim' }],
+      validar: d => !d.nombre.trim() ? 'Falta el nombre.' : '',
+    });
+    if (r.boton !== 'ok') return;
+    if (x) { x.nombre = r.datos.nombre.trim(); if (esCat) x.icono = r.datos.icono.trim() || '📦'; }
+    else lista.push(Object.assign({ id: (esCat ? 'c-' : 'm-') + Date.now().toString(36), nombre: r.datos.nombre.trim() }, esCat ? { icono: r.datos.icono.trim() || '📦' } : {}));
+    tocarListas();
+    // en la hoja, las filas muestran el nombre: se reenvían las afectadas
+    if (x) subs().filter(s => s[campo] === x.id).forEach(s => Sync.marcar(s.id));
+    renderListas({ tipo });
+  };
+  $$('[data-ed]', el).forEach(b => b.onclick = () => editar(lista[Number(b.dataset.ed)]));
+  $$('[data-sub]', el).forEach(b => b.onclick = () => { const i = Number(b.dataset.sub); [lista[i - 1], lista[i]] = [lista[i], lista[i - 1]]; tocarListas(); renderListas({ tipo }); });
+  $$('[data-del]', el).forEach(b => b.onclick = async () => {
+    const x = lista[Number(b.dataset.del)];
+    const n = usos(x.id);
+    if (lista.length === 1) { toast('Tiene que quedar al menos una'); return; }
+    if (n) {
+      const otras = lista.filter(y => y !== x);
+      const r = await dialogo({
+        titulo: '¿Borrar «' + x.nombre + '»?',
+        texto: 'La usan ' + n + (n === 1 ? ' suscripción' : ' suscripciones') + '. ¿A cuál las paso?',
+        html: `<div class="dlg-campo"><select name="destino">${otras.map(y => `<option value="${y.id}">${esc((y.icono ? y.icono + ' ' : '') + y.nombre)}</option>`).join('')}</select></div>`,
+        botones: [{ id: 'cancelar', txt: 'Cancelar' }, { id: 'ok', txt: 'Borrar', clase: 'prim' }],
+      });
+      if (r.boton !== 'ok') return;
+      subs().filter(s => s[campo] === x.id).forEach(s => { s[campo] = r.datos.destino; tocar(s); });
+    } else if (!await confirmar('¿Borrar «' + x.nombre + '»?', '', 'Borrar')) return;
+    lista.splice(lista.indexOf(x), 1);
+    tocarListas();
+    renderListas({ tipo });
+  });
+  $('#l-nueva').onclick = () => editar(null);
+}
+
+function exportar() {
+  const datos = { app: 'suscripciones', version: 1, fecha: new Date().toISOString(), subs: D.subs, categorias: D.categorias, metodos: D.metodos };
+  const blob = new Blob([JSON.stringify(datos, null, 1)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'suscripciones-' + F.hoy() + '.json';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  toast('Copia descargada');
+}
+async function importar(e) {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  let j;
+  try { j = JSON.parse(await f.text()); } catch (err) { toast('El archivo no es una copia válida'); return; }
+  if (!j || j.app !== 'suscripciones' || typeof j.subs !== 'object') { toast('El archivo no es una copia de esta app'); return; }
+  const n = Object.keys(j.subs).length;
+  if (!await confirmar('¿Importar la copia?', 'Tiene ' + n + ' suscripciones. Sustituye todo lo que hay en este móvil.', 'Importar', true)) return;
+  D.subs = j.subs; D.categorias = j.categorias || clonar(CATEGORIAS_INICIALES); D.metodos = j.metodos || clonar(METODOS_INICIALES);
+  guardarDatos();
+  Sync.vaciar();
+  Object.keys(D.subs).forEach(id => Sync.marcar(id));
+  Sync.marcarListas();
+  ponerAlDia();
+  programarEnvio(); pintarNube();
+  toast('Copia importada');
+  irTab('inicio');
+}
+
+/* ---------- CSV ---------- */
+function exportarCSV() {
+  const texto = CSV.exportar(subs(), D.categorias, F.hoy());
+  const blob = new Blob([texto], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'suscripciones-' + F.hoy() + '.csv';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  toast('CSV descargado (' + subs().length + ')');
+}
+async function importarCSV(e) {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  const hoy = F.hoy();
+  let r;
+  try { r = CSV.analizar(await f.text(), { subs: D.subs, categorias: D.categorias, hoy }); }
+  catch (err) { toast('✖ ' + err.message, 4500); return; }
+  const total = r.nuevas.length + r.cambios.length;
+  const lista = (titulo, items) => items.length ? `<div><b>${titulo}</b><ul class="peq" style="margin:4px 0 0;padding-left:18px">${items.join('')}</ul></div>` : '';
+  const html =
+    lista(`Nuevas (${r.nuevas.length})`, r.nuevas.map(n => `<li>${esc(n.datos.nombre)}${n.datos.entidad ? ' · ' + esc(n.datos.entidad) : ''} · ${euros(n.datos.importe)} ${esc(P.sufijo(n.datos.n, n.datos.unidad))} · ${ESTADOS[n.datos.estado].nombre}</li>`)) +
+    lista(`Se actualizan (${r.cambios.length})`, r.cambios.map(c => `<li>${esc(c.nombre)}: ${c.lista.map(esc).join('; ')}</li>`)) +
+    (r.iguales.length ? `<p class="peq suave">Sin cambios: ${r.iguales.length}</p>` : '') +
+    (r.tiposNuevos.length ? `<p class="peq">Tipos nuevos: ${r.tiposNuevos.map(t => esc(t.icono + ' ' + t.nombre)).join(', ')}</p>` : '') +
+    lista('Avisos', r.avisos.map(a => `<li>${esc(a)}</li>`));
+  if (!total) {
+    await dialogo({ titulo: 'Nada que importar', html: html || '<p>El archivo no tiene filas.</p>', botones: [{ id: 'ok', txt: 'Aceptar', clase: 'prim' }] });
+    return;
+  }
+  const res = await dialogo({ titulo: 'Importar ' + f.name, html, foco: false, botones: [{ id: 'cancelar', txt: 'Cancelar' }, { id: 'ok', txt: 'Importar ' + total, clase: 'prim' }] });
+  if (res.boton !== 'ok') return;
+  if (r.tiposNuevos.length) { D.categorias.push(...r.tiposNuevos); tocarListas(); }
+  for (const n of r.nuevas) tocar(CSV.crear(n.datos, hoy));
+  for (const c of r.cambios) if (D.subs[c.id]) tocar(CSV.actualizar(D.subs[c.id], c.datos, hoy));
+  toast('Importado: ' + r.nuevas.length + (r.nuevas.length === 1 ? ' nueva, ' : ' nuevas, ') + r.cambios.length + (r.cambios.length === 1 ? ' actualizada' : ' actualizadas'), 3500);
+  filtro.estado = 'todas';
+  irTab('lista');
+}
+
+/* ---------- Copia en Drive ---------- */
+let envioT;
+function contexto() { return { url: A.url, clave: A.clave, subs: D.subs, categorias: D.categorias, metodos: D.metodos }; }
+function programarEnvio() {
+  clearTimeout(envioT);
+  if (A.url && A.auto && navigator.onLine !== false) envioT = setTimeout(() => enviarAhora(true), 4000);
+}
+function mensajeError(e) {
+  const m = String(e && e.message || e);
+  if (/Failed to fetch|NetworkError|Load failed/i.test(m)) return navigator.onLine === false ? 'Sin conexión' : 'No se puede conectar con el script';
+  return m;
+}
+async function enviarAhora(silencioso, todo, keepalive) {
+  if (!A.url) { if (!silencioso) { toast('Configura la copia en Drive en Ajustes'); } return; }
+  const nube = $('#btnNube');
+  nube.classList.add('enviando');
+  try {
+    const r = await Sync.enviar(contexto(), { todo, keepalive });
+    A.error = ''; guardarAjustes();
+    if (!silencioso) toast(r.enviados ? 'Enviado a Drive (' + r.enviados + ')' : 'Todo estaba enviado');
+  } catch (e) {
+    A.error = mensajeError(e); guardarAjustes();
+    if (!silencioso) toast('✖ ' + A.error, 4000);
+  } finally {
+    nube.classList.remove('enviando');
+    pintarNube();
+    if ($('#a-estado')) $('#a-estado').innerHTML = textoEstadoSync();
+  }
+}
+function pintarNube() {
+  const b = $('#btnNube');
+  b.hidden = !A.url;
+  const n = Sync.pendientes();
+  $('#numPendientes').textContent = n ? n : '';
+  b.classList.toggle('error', !!(A.error && n));
+  b.title = n ? n + ' cambios sin enviar' : 'Todo enviado';
+}
+$('#btnNube').addEventListener('click', () => enviarAhora(false));
+
+async function restaurar() {
+  if (!A.url) { toast('Pon primero la URL del script'); return; }
+  if (subs().length && !await confirmar('¿Restaurar desde Drive?', 'Se sustituye todo lo de este móvil por lo que hay en la hoja.', 'Restaurar', true)) return;
+  toast('Leyendo la hoja…', 8000);
+  try {
+    const r = await Sync.leer(contexto());
+    D.subs = r.subs;
+    if (r.listas && r.listas.categorias && r.listas.categorias.length) D.categorias = r.listas.categorias;
+    if (r.listas && r.listas.metodos && r.listas.metodos.length) D.metodos = r.listas.metodos;
+    guardarDatos();
+    Sync.vaciar();
+    A.error = ''; guardarAjustes();
+    ponerAlDia();
+    toast('Restauradas ' + Object.keys(r.subs).length + ' suscripciones');
+    irTab('inicio');
+  } catch (e) { toast('✖ ' + mensajeError(e), 4000); }
+  pintarNube();
+}
+
+/* ---------- Ayuda ---------- */
+function renderAyuda({ ancla }) {
+  $('#p-ayuda').innerHTML = `<div class="tarjeta ayuda-texto">
+    <h3 style="margin-top:0">Para qué sirve</h3>
+    <p>Para tener a la vista todas las suscripciones: cuánto cuestan, cuándo se cobran y en qué estado están. No se conecta con el banco: los datos los pones tú.</p>
+    <h3>Estados</h3>
+    <ul>
+      <li><b class="e-activa">Activa</b>: se cobra. El próximo cobro avanza solo cuando pasa la fecha.</li>
+      <li><b class="e-prueba">En prueba</b>: gratis hasta una fecha. Ese día pasa sola a «Activa», salvo que la canceles antes.</li>
+      <li><b class="e-pausada">Pausada</b>: no se cobra. Si pones fecha de reanudación, ese día vuelve a «Activa».</li>
+      <li><b class="e-cancelada">Cancelada</b>: ya te has dado de baja, pero sigues teniendo acceso hasta una fecha. Ese día pasa sola a «Finalizada».</li>
+      <li><b class="e-finalizada">Finalizada</b>: terminada. Se guarda para el historial y para calcular lo que ahorras.</li>
+    </ul>
+    <p>Los estados se cambian desde la ficha de cada suscripción. Cada cambio se apunta en su historial.</p>
+    <h3>Precios</h3>
+    <p>Si sube (o baja) el precio, usa «Cambio de precio» en la ficha e indica desde cuándo. Así los gastos pasados se calculan con el precio de cada momento. Si cambias el importe desde «Editar», la app te pregunta si es un cambio de precio o una corrección.</p>
+    <p>El gasto «al mes» de las anuales, trimestrales o semanales es el equivalente: una anual de 120 € cuenta como 10 € al mes.</p>
+    <h3>Importar y exportar CSV (Notion)</h3>
+    <p>En Ajustes → Datos. El CSV lleva las columnas <code>Nombre</code>, <code>Cancelación</code>, <code>Cantidad</code>, <code>Date</code> (fecha de alta), <code>Días de suscripción</code>, <code>Entidad</code>, <code>Estado</code>, <code>Frecuencia</code> y <code>Tipo</code>. «Días de suscripción» no se importa: la app lo calcula.</p>
+    <ul>
+      <li>Antes de importar se ve qué suscripciones son nuevas, cuáles cambian y los avisos.</li>
+      <li>Las que se llaman igual que una que ya existe se actualizan (sin distinguir tildes ni mayúsculas). Si cambia la cantidad, se apunta como cambio de precio desde hoy. Lo que no está en el CSV (icono, color, notas, enlace…) se conserva.</li>
+      <li>Estado: «Activo», «Pausado», «En prueba» o «Cancelado». Con fecha de cancelación futura queda «Cancelada» con acceso hasta ese día; con fecha pasada, «Finalizada». «Cancelado» sin fecha se toma como terminada hoy.</li>
+      <li>Frecuencia: Mensual, Anual, Trimestral, Semestral, Semanal… o «Cada N meses».</li>
+      <li>Los tipos que no existan se crean solos.</li>
+    </ul>
+    <p>Al exportar sale un CSV con esas mismas columnas, que se puede importar en Notion o volver a cargar aquí.</p>
+    <h3>Cálculos aproximados</h3>
+    <p>«Pagado», «Cobros por mes» y el ahorro se calculan con las fechas, los precios y los estados guardados. Son una estimación, no un extracto del banco.</p>
+    <h3 id="ayuda-drive">Copia en Drive</h3>
+    <ol>
+      <li>Crea una hoja de cálculo nueva en Google Drive (por ejemplo, «Suscripciones»).</li>
+      <li>Menú <b>Extensiones → Apps Script</b>. Borra lo que haya y pega el contenido de <code>Codigo.gs</code>. Si quieres, pon una clave en <code>CLAVE</code>. Guarda.</li>
+      <li><b>Implementar → Nueva implementación</b> → tipo «Aplicación web». Ejecutar como: <b>Yo</b>. Quién tiene acceso: <b>Cualquier usuario</b>. Autoriza los permisos.</li>
+      <li>Copia la URL que termina en <code>/exec</code> y pégala en Ajustes → Copia en Drive, con la misma clave. Pulsa «Probar».</li>
+    </ol>
+    <p>Las pestañas <code>suscripciones</code> y <code>listas</code> se crean solas. La última columna (<code>datos</code>) es la que sirve para restaurar: no la borres.</p>
+    <p>Los cambios se envían a los 4 segundos, al abrir la app, al volver la conexión y al salir. El número junto a la nube ☁ son los cambios pendientes; tócala para enviarlos ya.</p>
+    <p>En un móvil nuevo: instala la app, pon la URL y la clave y pulsa «Restaurar desde Drive».</p>
+    <h3>Instalar en el móvil</h3>
+    <p>Abre la página en Chrome y elige <b>⋮ → Instalar aplicación</b>. Funciona sin conexión.</p>
+  </div>`;
+  if (ancla === 'drive') setTimeout(() => { const h = $('#ayuda-drive'); if (h) $('#contenido').scrollTop = h.offsetTop - 70; }, 30);
+}
+
+/* ---------- Arranque ---------- */
+function iniciar() {
+  cargar();
+  aplicarTema();
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', aplicarTema);
+  ponerAlDia();
+  history.replaceState({ base: 1 }, '');
+  mostrar();
+  pintarNube();
+  if (A.url && Sync.pendientes()) setTimeout(() => enviarAhora(true), 1500);
+  window.addEventListener('online', () => { if (A.url && Sync.pendientes()) enviarAhora(true); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      if (A.url && A.auto && Sync.pendientes()) { clearTimeout(envioT); enviarAhora(true, false, true); }
+    } else {
+      const antes = JSON.stringify(D.subs);
+      ponerAlDia();
+      if (JSON.stringify(D.subs) !== antes || actual().p === 'inicio') { if (!['editor'].includes(actual().p)) mostrar(); }
+    }
+  });
+  // Al cambiar de día con la app abierta
+  let dia = F.hoy();
+  setInterval(() => { if (F.hoy() !== dia) { dia = F.hoy(); ponerAlDia(); if (actual().p !== 'editor') mostrar(); } }, 60000);
+
+  if ('serviceWorker' in navigator) {
+    const habiaControlador = !!navigator.serviceWorker.controller;
+    let recargando = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!habiaControlador || recargando) return;
+      if (actual().p === 'editor' && editorSucio()) return; // no perder lo que se está escribiendo
+      recargando = true;
+      location.reload();
+    });
+    navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});
+  }
+}
+iniciar();

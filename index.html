@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f766e">
+<meta name="description" content="Registro de suscripciones: estados, cobros y gasto">
+<title>Suscripciones</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="barra">
+  <button id="btnAtras" class="icono-btn" aria-label="Atrás" hidden>‹</button>
+  <h1 id="titulo">Suscripciones</h1>
+  <button id="btnNube" class="nube" aria-label="Copia en Drive" hidden>☁<span id="numPendientes"></span></button>
+</header>
+
+<main id="contenido">
+  <section id="p-inicio" class="pantalla"></section>
+  <section id="p-lista" class="pantalla" hidden>
+    <div class="filtros">
+      <input id="buscar" type="search" placeholder="Buscar…" autocomplete="off">
+      <div id="chipsEstado" class="chips"></div>
+      <div class="fila-selects">
+        <select id="filtroCategoria" aria-label="Tipo"></select>
+        <select id="orden" aria-label="Orden">
+          <option value="cobro">Próximo cobro</option>
+          <option value="importe">Más caras</option>
+          <option value="nombre">Nombre</option>
+          <option value="alta">Más recientes</option>
+        </select>
+      </div>
+    </div>
+    <div id="lista"></div>
+  </section>
+  <section id="p-ficha" class="pantalla" hidden></section>
+  <section id="p-editor" class="pantalla" hidden></section>
+  <section id="p-estadisticas" class="pantalla" hidden></section>
+  <section id="p-ajustes" class="pantalla" hidden></section>
+  <section id="p-listas" class="pantalla" hidden></section>
+  <section id="p-ayuda" class="pantalla" hidden></section>
+</main>
+
+<button id="fab" class="fab" aria-label="Añadir suscripción">＋</button>
+
+<nav class="tabs" id="tabs">
+  <button data-tab="inicio" class="activo"><span>🏠</span>Inicio</button>
+  <button data-tab="lista"><span>🧾</span>Suscripciones</button>
+  <button data-tab="estadisticas"><span>📊</span>Estadísticas</button>
+  <button data-tab="ajustes"><span>⚙️</span>Ajustes</button>
+</nav>
+
+<dialog id="dlg"><form method="dialog" id="dlgForm"></form></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script src="modelo.js"></script>
+<script src="csv.js"></script>
+<script src="sync.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
