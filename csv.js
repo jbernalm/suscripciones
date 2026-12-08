@@ -76,13 +76,14 @@ const CSV = {
     if (/activ|vigente|en curso|si$/.test(s)) return 'activa';
     return undefined;
   },
-  ESTADO_EXPORTAR: { activa: 'Activo', prueba: 'En prueba', pausada: 'Pausado', cancelada: 'Cancelado', finalizada: 'Cancelado' },
+  ESTADO_EXPORTAR: { activa: 'Activo', prueba: 'En prueba', pausada: 'Pausado', cancelada: 'Cancelado', finalizada: 'Cancelado', puntual: 'Pagado' },
 
   frecuencia(txt) {
     const s = CSV.norm(txt);
     const fijas = { mensual: [1, 'mes'], anual: [1, 'año'], trimestral: [3, 'mes'], semestral: [6, 'mes'], bimestral: [2, 'mes'], cuatrimestral: [4, 'mes'],
       semanal: [1, 'semana'], quincenal: [2, 'semana'], monthly: [1, 'mes'], yearly: [1, 'año'], annual: [1, 'año'], weekly: [1, 'semana'], bianual: [2, 'año'] };
     if (fijas[s]) return { n: fijas[s][0], unidad: fijas[s][1] };
+    if (/^(puntual|unico|pago unico|pago puntual|una vez|unica vez|one[- ]?time|once)$/.test(s)) return { n: 1, unidad: 'unico' };
     let m = s.match(/cada (\d+) (semana|mes|ano|año)/);
     if (m) return { n: Math.max(1, Math.min(60, +m[1])), unidad: m[2].startsWith('sem') ? 'semana' : m[2] === 'mes' || m[2] === 'meses' ? 'mes' : 'año' };
     m = s.match(/cada (\d+) (meses|semanas|anos|años)/);
@@ -164,12 +165,14 @@ const CSV = {
         if (v('frecuencia')) avisos.push(etiqueta + ': frecuencia «' + v('frecuencia') + '» desconocida, se toma como mensual.');
         fr = { n: 1, unidad: 'mes' };
       }
-      let est = CSV.estado(v('estado'));
+      const puntual = fr.unidad === 'unico';
+      let est = puntual ? null : CSV.estado(v('estado'));
       if (est === undefined) { avisos.push(etiqueta + ': estado «' + v('estado') + '» desconocido, se toma como activo.'); est = null; }
 
-      // Estado final y fecha de fin
+      // Estado final y fecha de fin (un pago puntual no tiene estado)
       let estado, fin = '', finDesconocido = false;
-      if (cancel) { estado = cancel > hoy ? 'cancelada' : 'finalizada'; fin = cancel; }
+      if (puntual) estado = 'puntual';
+      else if (cancel) { estado = cancel > hoy ? 'cancelada' : 'finalizada'; fin = cancel; }
       else if (est === 'cancelada') { estado = 'finalizada'; fin = hoy; finDesconocido = true; }
       else estado = est || 'activa';
       if (alta && fin && fin < alta) { avisos.push(etiqueta + ': la cancelación es anterior al alta; se usa el alta como fin.'); fin = alta; }
@@ -187,7 +190,7 @@ const CSV = {
         else resultado.iguales.push({ id: e.id, nombre: e.nombre });
       } else {
         if (finDesconocido) avisos.push(etiqueta + ': cancelada sin fecha de cancelación; se toma la de hoy (puedes cambiarla en la ficha).');
-        if (!alta) avisos.push(etiqueta + ': sin fecha de alta; se toma la de hoy.');
+        if (!alta) avisos.push(etiqueta + (puntual ? ': sin fecha de pago; se toma la de hoy.' : ': sin fecha de alta; se toma la de hoy.'));
         resultado.nuevas.push({ datos });
       }
     });
@@ -219,6 +222,7 @@ const CSV = {
       id: S.nuevoId(), nombre: d.nombre, entidad: d.entidad, categoria: d.categoria || 'c-otros', icono: '', color: CSV.colorDe(d.nombre),
       n: d.n, unidad: d.unidad, metodo: '', alta, precios: [{ desde: alta, importe: d.importe }], historial: [],
     };
+    if (d.unidad === 'unico') { S.hacerPuntual(s, alta, d.importe); s.mod = Date.now(); return s; }
     const ciclo = CSV.cicloDesde(alta, d.n, d.unidad, hoy);
     s.proximoCobro = ciclo; s.ancla = Number(alta.slice(8));
     if (d.estado === 'activa' || d.estado === 'prueba') S.cambiarEstado(s, d.estado, alta);
@@ -239,6 +243,20 @@ const CSV = {
     s.nombre = d.nombre;
     s.entidad = d.entidad;
     if (d.categoria) s.categoria = d.categoria;
+    if (d.unidad === 'unico') {
+      // pago puntual: solo fecha e importe
+      const fecha = d.alta || s.alta || hoy;
+      if (!S.esPuntual(s) || s.alta !== fecha || Math.abs(S.importe(s) - d.importe) > 0.004) S.hacerPuntual(s, fecha, d.importe);
+      return s;
+    }
+    if (S.esPuntual(s)) {
+      // de pago puntual a periódica: se rehace como nueva conservando lo demás
+      const nueva = CSV.crear(d, hoy);
+      ['n', 'unidad', 'alta', 'precios', 'historial', 'estado', 'estadoDesde', 'proximoCobro', 'ancla', 'finAcceso', 'finPrueba'].forEach(k => {
+        if (nueva[k] === undefined) delete s[k]; else s[k] = nueva[k];
+      });
+      return s;
+    }
     let recalcular = false;
     if (d.alta && s.alta !== d.alta) {
       s.alta = d.alta;
@@ -284,10 +302,10 @@ const CSV = {
     for (const s of ord) {
       const fin = s.estado === 'cancelada' ? s.finAcceso : s.estado === 'finalizada' ? s.estadoDesde : '';
       const hasta = fin && fin < hoy ? fin : hoy;
-      const dias = F.valida(s.alta) && s.alta <= hasta ? F.dias(s.alta, hasta) : '';
+      const dias = !S.esPuntual(s) && F.valida(s.alta) && s.alta <= hasta ? F.dias(s.alta, hasta) : '';
       const cat = categorias.find(c => c.id === s.categoria);
       const imp = Math.round(S.importe(s) * 100) / 100;
-      filas.push([s.nombre, F.ddmmaaaa(fin), String(imp), F.ddmmaaaa(s.alta), dias, s.entidad || '', CSV.ESTADO_EXPORTAR[s.estado], P.nombre(s.n, s.unidad), cat ? cat.nombre : '']);
+      filas.push([s.nombre, F.ddmmaaaa(fin), String(imp), F.ddmmaaaa(s.alta), dias, s.entidad || '', S.esPuntual(s) && s.alta > hoy ? 'Pendiente' : CSV.ESTADO_EXPORTAR[s.estado], P.nombre(s.n, s.unidad), cat ? cat.nombre : '']);
     }
     return CSV.escribir(filas);
   },

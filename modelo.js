@@ -7,8 +7,11 @@ const ESTADOS = {
   pausada:    { nombre: 'Pausada',     plural: 'Pausadas',     clase: 'e-pausada' },
   cancelada:  { nombre: 'Cancelada',   plural: 'Canceladas',   clase: 'e-cancelada' },
   finalizada: { nombre: 'Finalizada',  plural: 'Finalizadas',  clase: 'e-finalizada' },
+  puntual:    { nombre: 'Puntual',     plural: 'Puntuales',    clase: 'e-puntual' },
 };
-const ORDEN_ESTADOS = ['activa', 'prueba', 'pausada', 'cancelada', 'finalizada'];
+const ORDEN_ESTADOS = ['activa', 'prueba', 'pausada', 'cancelada', 'finalizada', 'puntual'];
+/* Estados de una suscripción periódica (los pagos puntuales no tienen) */
+const ESTADOS_PERIODICOS = ['activa', 'prueba', 'pausada', 'cancelada', 'finalizada'];
 
 const CATEGORIAS_INICIALES = [
   { id: 'c-video', nombre: 'Vídeo y series', icono: '📺' },
@@ -91,8 +94,9 @@ function leerImporte(txt) {
 function importeTexto(n) { return (Math.round(n * 100) / 100).toFixed(2).replace('.', ','); }
 
 const P = {
-  /* Periodicidad: { n, unidad: 'semana' | 'mes' | 'año' } */
+  /* Periodicidad: { n, unidad: 'semana' | 'mes' | 'año' | 'unico' } ('unico' = pago puntual) */
   nombre(n, u) {
+    if (u === 'unico') return 'Puntual';
     if (n === 1) return { semana: 'Semanal', mes: 'Mensual', 'año': 'Anual' }[u];
     if (u === 'mes' && n === 2) return 'Bimestral';
     if (u === 'mes' && n === 3) return 'Trimestral';
@@ -101,22 +105,26 @@ const P = {
     return 'Cada ' + n + ' ' + { semana: 'semanas', mes: 'meses', 'año': 'años' }[u];
   },
   sufijo(n, u) {
+    if (u === 'unico') return 'puntual';
     const nom = { semana: 'sem', mes: 'mes', 'año': 'año' }[u];
     if (n === 1) return '/' + nom;
     return '/' + n + ' ' + { semana: 'sem', mes: 'meses', 'año': 'años' }[u];
   },
   /* Equivalente mensual de un importe con esta periodicidad */
   mensual(importe, n, u) {
+    if (u === 'unico') return 0;
     if (u === 'semana') return importe * 52 / 12 / n;
     if (u === 'año') return importe / (12 * n);
     return importe / n;
   },
   siguiente(iso, n, u, ancla) {
+    if (u === 'unico') return '9999-12-31';
     if (u === 'semana') return F.sumarDias(iso, 7 * n);
     if (u === 'año') return F.sumarMeses(iso, 12 * n, ancla);
     return F.sumarMeses(iso, n, ancla);
   },
   anterior(iso, n, u, ancla) {
+    if (u === 'unico') return '0000-01-01';
     if (u === 'semana') return F.sumarDias(iso, -7 * n);
     if (u === 'año') return F.sumarMeses(iso, -12 * n, ancla);
     return F.sumarMeses(iso, -n, ancla);
@@ -154,8 +162,18 @@ const S = {
     s.historial.push(Object.assign({ fecha, estado, t: Date.now() }, extra || {}));
   },
   /* Pone al día la suscripción: cambios de estado programados y próximo cobro. Devuelve true si ha cambiado. */
+  esPuntual(s) { return s.unidad === 'unico'; },
+  /* Convierte en pago puntual (fecha = la del pago) */
+  hacerPuntual(s, fecha, importe) {
+    s.unidad = 'unico'; s.n = 1;
+    s.estado = 'puntual'; s.estadoDesde = fecha; s.alta = fecha;
+    s.historial = [{ fecha, estado: 'puntual', t: Date.now() }];
+    s.precios = [{ desde: fecha, importe }];
+    delete s.proximoCobro; delete s.ancla; delete s.finPrueba; delete s.finAcceso; delete s.reanuda;
+  },
   actualizar(s, hoy) {
     hoy = hoy || F.hoy();
+    if (S.esPuntual(s)) return false;
     let cambio = false;
     for (let vuelta = 0; vuelta < 5; vuelta++) {
       if (s.estado === 'prueba' && F.valida(s.finPrueba) && s.finPrueba <= hoy) {
@@ -190,6 +208,10 @@ const S = {
   cobros(s, desde, hasta, hoy) {
     hoy = hoy || F.hoy();
     const r = [];
+    if (S.esPuntual(s)) {
+      if (F.valida(s.alta) && s.alta >= desde && s.alta <= hasta) r.push({ fecha: s.alta, importe: S.importe(s), s, futuro: s.alta > hoy });
+      return r;
+    }
     const n = s.n, u = s.unidad;
     // Pasado (y hoy): ciclo hacia atrás desde el próximo cobro
     const ref = F.valida(s.proximoCobro) ? s.proximoCobro : s.alta;
@@ -241,6 +263,7 @@ const S = {
   /* Texto corto con lo que pasa ahora */
   situacion(s, hoy) {
     hoy = hoy || F.hoy();
+    if (S.esPuntual(s)) return !F.valida(s.alta) ? 'Pago puntual' : s.alta > hoy ? 'Se paga el ' + F.ddmmaaaa(s.alta) + ' (' + F.relativa(s.alta, hoy) + ')' : 'Pagado el ' + F.ddmmaaaa(s.alta);
     switch (s.estado) {
       case 'activa': return F.valida(s.proximoCobro) ? 'Cobro ' + F.relativa(s.proximoCobro, hoy) + ' · ' + F.corta(s.proximoCobro) : 'Sin fecha de cobro';
       case 'prueba': return F.valida(s.finPrueba) ? 'Prueba hasta el ' + F.corta(s.finPrueba) + ' (' + F.relativa(s.finPrueba, hoy) + ')' : 'En prueba';

@@ -243,6 +243,8 @@ function renderInicio() {
       avisos.push(aviso(s, 'info', '🚪', `<b>${esc(s.nombre)}</b>: el acceso termina ${F.relativa(s.finAcceso, hoy)} (${F.corta(s.finAcceso)}).`));
     else if (s.estado === 'pausada' && F.valida(s.reanuda) && s.reanuda <= lim)
       avisos.push(aviso(s, 'info', '▶️', `<b>${esc(s.nombre)}</b> se reanuda ${F.relativa(s.reanuda, hoy)} y vuelve a cobrar ${esc(precioTexto(s))}.`));
+    else if (s.estado === 'puntual' && F.valida(s.alta) && s.alta >= hoy && s.alta <= lim)
+      avisos.push(aviso(s, 'info', '💶', `Pago puntual de <b>${esc(s.nombre)}</b>: ${euros(S.importe(s))} ${F.relativa(s.alta, hoy)} (${F.corta(s.alta)}).`));
     else if (s.estado === 'activa' && !F.valida(s.proximoCobro))
       avisos.push(aviso(s, 'info', '📅', `<b>${esc(s.nombre)}</b> no tiene fecha de próximo cobro.`));
     else if (s.estado === 'activa' && (s.unidad === 'año' || (s.unidad === 'mes' && s.n >= 3)) && s.proximoCobro <= lim)
@@ -253,7 +255,7 @@ function renderInicio() {
   // Próximos cobros (30 días)
   const fin = F.sumarDias(hoy, 30);
   let cobros = [];
-  todas.filter(s => ['activa', 'prueba', 'pausada'].includes(s.estado)).forEach(s => { cobros = cobros.concat(S.cobros(s, hoy, fin, hoy)); });
+  todas.filter(s => ['activa', 'prueba', 'pausada', 'puntual'].includes(s.estado)).forEach(s => { cobros = cobros.concat(S.cobros(s, hoy, fin, hoy)); });
   cobros.sort((a, b) => a.fecha < b.fecha ? -1 : a.fecha > b.fecha ? 1 : b.importe - a.importe);
   const total30 = cobros.reduce((t, c) => t + c.importe, 0);
   let htmlCobros = '';
@@ -274,7 +276,7 @@ function renderInicio() {
         <div><div class="cifra">${euros(mensual)}</div><div class="cifra-et">al mes</div></div>
         <div><div class="cifra">${eurosRedondo(mensual * 12)}</div><div class="cifra-et">al año</div></div>
       </div>
-      <div class="estados-mini">${ORDEN_ESTADOS.filter(e => cuenta[e]).map(e => `<button class="insignia ${ESTADOS[e].clase}" data-estado="${e}">${cuenta[e]} ${ESTADOS[e].nombre.toLowerCase()}${cuenta[e] > 1 && e !== 'prueba' ? 's' : ''}</button>`).join('')}</div>
+      <div class="estados-mini">${ORDEN_ESTADOS.filter(e => cuenta[e]).map(e => `<button class="insignia ${ESTADOS[e].clase}" data-estado="${e}">${cuenta[e]} ${(cuenta[e] > 1 ? ESTADOS[e].plural : ESTADOS[e].nombre).toLowerCase()}</button>`).join('')}</div>
     </div>
     ${avisos.length ? `<div class="seccion-titulo">Avisos</div>${avisos.join('')}` : ''}
     <div class="seccion-titulo">Próximos 30 días · ${euros(total30)}</div>
@@ -303,7 +305,7 @@ function fechaOrden(s) {
 function renderLista() {
   const todas = subs();
   const cuenta = { actuales: 0, todas: todas.length };
-  todas.forEach(s => { cuenta[s.estado] = (cuenta[s.estado] || 0) + 1; if (s.estado !== 'finalizada') cuenta.actuales++; });
+  todas.forEach(s => { cuenta[s.estado] = (cuenta[s.estado] || 0) + 1; if (s.estado !== 'finalizada' && s.estado !== 'puntual') cuenta.actuales++; });
   const chips = [['actuales', 'Actuales'], ...ORDEN_ESTADOS.map(e => [e, ESTADOS[e].plural]), ['todas', 'Todas']];
   $('#chipsEstado').innerHTML = chips.filter(([k]) => k === 'actuales' || k === 'todas' || cuenta[k] || filtro.estado === k)
     .map(([k, t]) => `<button class="chip ${filtro.estado === k ? 'activo' : ''}" data-k="${k}">${t}<small>${cuenta[k] || 0}</small></button>`).join('');
@@ -316,14 +318,14 @@ function renderLista() {
 
   const q = sinTildes(filtro.texto.trim());
   let lista = todas.filter(s => {
-    if (filtro.estado === 'actuales' && s.estado === 'finalizada') return false;
+    if (filtro.estado === 'actuales' && (s.estado === 'finalizada' || s.estado === 'puntual')) return false;
     if (!['actuales', 'todas'].includes(filtro.estado) && s.estado !== filtro.estado) return false;
     if (filtro.categoria && s.categoria !== filtro.categoria) return false;
     if (q && !sinTildes([s.nombre, s.entidad, s.notas, s.cuenta, categoria(s.categoria).nombre].join(' ')).includes(q)) return false;
     return true;
   });
   const cmp = {
-    cobro: (a, b) => fechaOrden(a) < fechaOrden(b) ? -1 : fechaOrden(a) > fechaOrden(b) ? 1 : a.nombre.localeCompare(b.nombre, 'es'),
+    cobro: (a, b) => a.estado === 'puntual' && b.estado === 'puntual' ? (b.alta || '').localeCompare(a.alta || '') : fechaOrden(a) < fechaOrden(b) ? -1 : fechaOrden(a) > fechaOrden(b) ? 1 : a.nombre.localeCompare(b.nombre, 'es'),
     importe: (a, b) => S.mensual(b) - S.mensual(a),
     nombre: (a, b) => a.nombre.localeCompare(b.nombre, 'es', { sensitivity: 'base' }),
     alta: (a, b) => (b.alta || '').localeCompare(a.alta || ''),
@@ -332,7 +334,7 @@ function renderLista() {
   const total = lista.filter(S.pagando).reduce((t, s) => t + S.mensual(s), 0);
   const hoy = F.hoy();
   $('#lista').innerHTML = lista.length ? lista.map(s => `
-    <button class="item ${s.estado === 'finalizada' ? 'apagada' : ''}" data-id="${s.id}">
+    <button class="item ${s.estado === 'finalizada' || (s.estado === 'puntual' && s.alta < hoy) ? 'apagada' : ''}" data-id="${s.id}">
       ${avatar(s)}
       <div class="cuerpo"><div class="nom">${esc(s.nombre)}</div><div class="sub">${s.estado !== 'activa' ? `<span class="${ESTADOS[s.estado].clase}">●</span> ` : ''}${s.entidad ? esc(s.entidad) + ' · ' : ''}${esc(S.situacion(s, hoy))}</div></div>
       <div class="der"><div class="imp">${euros(S.importe(s))}</div><div class="per">${esc(P.sufijo(s.n, s.unidad))}</div></div>
@@ -362,8 +364,10 @@ function renderFicha({ id }) {
   const hoy = F.hoy();
   const cat = categoria(s.categoria), met = metodo(s.metodo);
   const mensual = S.mensual(s);
+  const puntual = S.esPuntual(s);
   let equivalente = '';
-  if (s.unidad === 'mes' && s.n === 1) equivalente = eurosRedondo(mensual * 12) + ' al año';
+  if (puntual) equivalente = 'Pago puntual';
+  else if (s.unidad === 'mes' && s.n === 1) equivalente = eurosRedondo(mensual * 12) + ' al año';
   else equivalente = '≈ ' + euros(mensual) + ' al mes · ' + eurosRedondo(mensual * 12) + ' al año';
 
   const acciones = {
@@ -372,7 +376,7 @@ function renderFicha({ id }) {
     pausada: [['activa', '▶ Reanudar'], ['cancelada', '🚪 Darme de baja']],
     cancelada: [['anular', '↩ Anular la baja'], ['finalizada', '■ Ya ha terminado']],
     finalizada: [['activa', '↻ Volver a darme de alta'], ['prueba', '⏳ Nueva prueba']],
-  }[s.estado];
+  }[s.estado] || [];
 
   const datos = [];
   if (s.estado === 'activa') datos.push(['Próximo cobro', F.valida(s.proximoCobro) ? F.ddmmaaaa(s.proximoCobro) + ' (' + F.relativa(s.proximoCobro, hoy) + ')' : '—']);
@@ -380,12 +384,13 @@ function renderFicha({ id }) {
   if (s.estado === 'pausada') datos.push(['Se reanuda', F.valida(s.reanuda) ? F.ddmmaaaa(s.reanuda) : 'Sin fecha']);
   if (s.estado === 'cancelada') datos.push(['Acceso hasta', F.ddmmaaaa(s.finAcceso) + ' (' + F.relativa(s.finAcceso, hoy) + ')']);
   if (s.estado === 'finalizada') datos.push(['Terminó', F.ddmmaaaa(s.estadoDesde)]);
+  if (puntual && F.valida(s.alta)) datos.push(['Fecha del pago', F.ddmmaaaa(s.alta) + (s.alta > hoy ? ' (' + F.relativa(s.alta, hoy) + ')' : '')]);
   datos.push(['Periodicidad', P.nombre(s.n, s.unidad)]);
   if (s.entidad) datos.push(['Entidad', s.entidad]);
   datos.push(['Tipo', cat.icono + ' ' + cat.nombre]);
   if (met) datos.push(['Pago', met.nombre]);
   if (s.cuenta) datos.push(['Cuenta', s.cuenta]);
-  if (F.valida(s.alta)) {
+  if (F.valida(s.alta) && !puntual) {
     datos.push(['Alta', F.ddmmaaaa(s.alta)]);
     const hasta = s.estado === 'finalizada' && F.valida(s.estadoDesde) ? s.estadoDesde : hoy;
     if (s.alta <= hasta) datos.push([s.estado === 'finalizada' ? 'Duró' : 'Desde hace', duracion(s.alta, hasta)]);
@@ -411,17 +416,17 @@ function renderFicha({ id }) {
       <div class="suave peq">${equivalente}</div>
       <p style="margin:12px 0 0">${esc(S.situacion(s, hoy))}</p>
     </div>
-    <div class="tarjeta"><h2>Estado</h2><div class="acciones-estado">${acciones.map(([e, t]) => `<button class="btn" data-a="${e}">${t}</button>`).join('')}</div></div>
+    ${acciones.length ? `<div class="tarjeta"><h2>Estado</h2><div class="acciones-estado">${acciones.map(([e, t]) => `<button class="btn" data-a="${e}">${t}</button>`).join('')}</div></div>` : ''}
     <div class="tarjeta"><dl class="datos" style="margin:0">${datos.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>
       ${s.url ? `<p style="margin:14px 0 0"><a href="${esc(s.url)}" target="_blank" rel="noopener">Gestionar o dar de baja ↗</a></p>` : ''}</div>
     ${s.notas ? `<div class="tarjeta"><h2>Notas</h2><div class="notas">${esc(s.notas)}</div></div>` : ''}
-    <div class="tarjeta"><h2>Historial de precios</h2><ul class="historial">${htmlPrecios}</ul>
+    ${puntual ? '' : `<div class="tarjeta"><h2>Historial de precios</h2><ul class="historial">${htmlPrecios}</ul>
       <button class="btn ancho" id="cambiarPrecio" style="margin-top:10px">Cambio de precio</button></div>
-    <div class="tarjeta"><h2>Historial de estados</h2><ul class="historial">${htmlEstados}</ul></div>
+    <div class="tarjeta"><h2>Historial de estados</h2><ul class="historial">${htmlEstados}</ul></div>`}
     <div class="botones"><button class="btn prim" id="editar">✏️ Editar</button><button class="btn peligro" id="borrar">🗑 Borrar</button></div>`;
 
   $$('[data-a]', el).forEach(b => b.onclick = () => dialogoEstado(s, b.dataset.a));
-  $('#cambiarPrecio').onclick = () => dialogoPrecio(s);
+  if ($('#cambiarPrecio')) $('#cambiarPrecio').onclick = () => dialogoPrecio(s);
   $('#editar').onclick = () => ir('editor', { id: s.id });
   $('#borrar').onclick = async () => {
     if (!await confirmar('¿Borrar ' + s.nombre + '?', 'Se borra con todo su historial. Si solo la has dejado, mejor usa «Darme de baja»: así cuenta en el ahorro.', 'Borrar', true)) return;
@@ -584,7 +589,7 @@ function renderEditor({ id }) {
   const s = nueva
     ? { id: S.nuevoId(), nombre: '', categoria: D.categorias[0].id, icono: '', color: COLORES[Math.floor(Math.random() * COLORES.length)], n: 1, unidad: 'mes', metodo: D.metodos[0].id, alta: hoy, proximoCobro: F.sumarMeses(hoy, 1), precios: [], historial: [] }
     : clonar(D.subs[id]);
-  ed = { s, nueva, estado: nueva ? 'activa' : s.estado };
+  ed = { s, nueva, estado: nueva || s.estado === 'puntual' ? 'activa' : s.estado };
   $('#titulo').textContent = nueva ? 'Nueva suscripción' : 'Editar';
   const el = $('#p-editor');
   const optsCat = D.categorias.map(c => `<option value="${c.id}" ${c.id === s.categoria ? 'selected' : ''}>${esc(c.icono + ' ' + c.nombre)}</option>`).join('');
@@ -600,14 +605,14 @@ function renderEditor({ id }) {
     <div class="dos">
       <div class="campo"><label for="e-importe">${nueva ? 'Importe' : 'Importe actual'}</label><div class="importe-campo"><input id="e-importe" inputmode="decimal" value="${nueva ? '' : importeTexto(S.importe(s))}" placeholder="0,00"></div></div>
       <div class="campo"><label for="e-n">Cada</label><div class="periodo"><input id="e-n" type="number" min="1" max="60" inputmode="numeric" value="${s.n}"><select id="e-unidad">
-        <option value="semana" ${s.unidad === 'semana' ? 'selected' : ''}>semanas</option><option value="mes" ${s.unidad === 'mes' ? 'selected' : ''}>meses</option><option value="año" ${s.unidad === 'año' ? 'selected' : ''}>años</option></select></div></div>
+        <option value="semana" ${s.unidad === 'semana' ? 'selected' : ''}>semanas</option><option value="mes" ${s.unidad === 'mes' ? 'selected' : ''}>meses</option><option value="año" ${s.unidad === 'año' ? 'selected' : ''}>años</option><option value="unico" ${s.unidad === 'unico' ? 'selected' : ''}>pago único</option></select></div></div>
     </div>
     <div class="atajos" id="e-atajos" style="margin:-6px 0 14px"></div>
-    ${nueva ? `<div class="campo"><span class="et">Estado</span><div class="estado-opciones" id="e-estados">${ORDEN_ESTADOS.map(e => `<button type="button" class="${ESTADOS[e].clase}" data-e="${e}">${ESTADOS[e].nombre}</button>`).join('')}</div></div>`
-      : `<div class="campo"><span class="et">Estado</span>${insignia(s.estado)} <span class="peq suave">· se cambia desde la ficha</span></div>`}
+    <div id="e-bloque-estado">${nueva || s.estado === 'puntual' ? `<div class="campo"><span class="et">Estado</span><div class="estado-opciones" id="e-estados">${ESTADOS_PERIODICOS.map(e => `<button type="button" class="${ESTADOS[e].clase}" data-e="${e}">${ESTADOS[e].nombre}</button>`).join('')}</div></div>`
+      : `<div class="campo"><span class="et">Estado</span>${insignia(s.estado)} <span class="peq suave">· se cambia desde la ficha</span></div>`}</div>
     <div id="e-fechas"></div>
     <div class="dos">
-      <div class="campo"><label for="e-alta">Fecha de alta</label><input id="e-alta" type="date" value="${esc(s.alta || '')}"></div>
+      <div class="campo"><label for="e-alta" id="e-alta-et">Fecha de alta</label><input id="e-alta" type="date" value="${esc(s.alta || '')}"></div>
       <div class="campo"><label for="e-metodo">Pago con</label><select id="e-metodo">${optsMet}</select></div>
     </div>
     <div class="campo"><label for="e-cuenta">Cuenta (opcional)</label><input id="e-cuenta" value="${esc(s.cuenta || '')}" placeholder="Correo o usuario con el que te diste de alta" autocomplete="off"></div>
@@ -630,9 +635,17 @@ function renderEditor({ id }) {
   $$('#e-colores button').forEach(b => b.onclick = () => { s.color = b.dataset.c; pintarColores(); pintarAvatar(); });
   $('#e-categoria').onchange = () => { pintarIconos(); pintarAvatar(); };
 
-  const ATAJOS = [['Mensual', 1, 'mes'], ['Anual', 1, 'año'], ['Trimestral', 3, 'mes'], ['Semestral', 6, 'mes'], ['Semanal', 1, 'semana']];
+  const ATAJOS = [['Mensual', 1, 'mes'], ['Anual', 1, 'año'], ['Puntual', 1, 'unico'], ['Trimestral', 3, 'mes'], ['Semestral', 6, 'mes'], ['Semanal', 1, 'semana']];
   const pintarAtajos = () => {
     const n = Number($('#e-n').value), u = $('#e-unidad').value;
+    // pago puntual: sin «cada N», sin estado ni próximo cobro; la fecha es la del pago
+    const p = u === 'unico';
+    $('#e-n').hidden = p;
+    $('.periodo', el).style.gridTemplateColumns = p ? '1fr' : '';
+    $('label[for="e-n"]').textContent = p ? 'Frecuencia' : 'Cada';
+    $('#e-bloque-estado').hidden = p;
+    $('#e-fechas').hidden = p;
+    $('#e-alta-et').textContent = p ? 'Fecha del pago' : 'Fecha de alta';
     $('#e-atajos').innerHTML = ATAJOS.map(([t, an, au]) => `<button type="button" class="${an === n && au === u ? 'activo' : ''}" data-n="${an}" data-u="${au}">${t}</button>`).join('');
     $$('#e-atajos button').forEach(b => b.onclick = () => { $('#e-n').value = b.dataset.n; $('#e-unidad').value = b.dataset.u; pintarAtajos(); });
   };
@@ -668,7 +681,21 @@ async function guardarEditor() {
   const error = !nombre ? 'Falta el nombre.' : !(importe >= 0) ? 'Falta el importe (puede ser 0).' : '';
   if (error) { toast(error); ($('#' + (!nombre ? 'e-nombre' : 'e-importe'))).focus(); return; }
   const alta = F.valida(v('e-alta')) ? v('e-alta') : '';
-  const e = ed.estado;
+  const puntual = v('e-unidad') === 'unico';
+  const eraPuntual = !ed.nueva && S.esPuntual(D.subs[s.id]);
+  const rehacer = ed.nueva || eraPuntual; // historial y precios desde cero
+  if (puntual) {
+    if (!alta) { toast('Pon la fecha del pago.'); $('#e-alta').focus(); return; }
+    if (!ed.nueva && !eraPuntual) {
+      ed.guardando = true;
+      let r;
+      try {
+        r = await dialogo({ titulo: '¿Convertir en pago puntual?', texto: 'Se pierden su historial de estados y de precios, y deja de contar en el gasto mensual.', botones: [{ id: 'cancelar', txt: 'Volver' }, { id: 'ok', txt: 'Convertir', clase: 'prim' }] });
+      } finally { if (ed) ed.guardando = false; }
+      if (r.boton !== 'ok') return;
+    }
+  }
+  const e = puntual ? 'puntual' : ed.estado;
   const fechas = { cobro: v('e-cobro'), finPrueba: v('e-finprueba'), reanuda: v('e-reanuda'), finAcceso: v('e-finacceso'), fin: v('e-fin') };
   const falta = (cond, id, txt) => { if (cond) { toast(txt); $('#' + id).focus(); } return cond; };
   if (e === 'activa' && falta(!F.valida(fechas.cobro), 'e-cobro', 'Pon la fecha del próximo cobro.')) return;
@@ -679,7 +706,7 @@ async function guardarEditor() {
 
   // ¿Ha cambiado el importe de una suscripción que ya existía? Cambio de precio o corrección
   let cambioPrecio = null; // { desde } o 'corregir'
-  if (!ed.nueva && Math.abs(importe - S.importe(D.subs[s.id])) > 0.004) {
+  if (!rehacer && !puntual && Math.abs(importe - S.importe(D.subs[s.id])) > 0.004) {
     ed.guardando = true;
     try {
       const anterior = S.importe(D.subs[s.id]);
@@ -721,7 +748,8 @@ async function guardarEditor() {
   if (e === 'pausada') { if (F.valida(fechas.reanuda)) s.reanuda = fechas.reanuda; else delete s.reanuda; }
   if (e === 'cancelada') s.finAcceso = fechas.finAcceso;
 
-  if (ed.nueva) {
+  if (puntual) S.hacerPuntual(s, alta, importe);
+  else if (rehacer) {
     const inicio = alta || hoy;
     s.precios = [{ desde: inicio, importe }];
     s.historial = [];
@@ -816,6 +844,12 @@ function renderEstadisticas() {
   const ahorroTotal = terminadas.reduce((t, x) => t + x.ahorro, 0);
   const ahorroMes = todas.filter(s => s.estado === 'finalizada' || s.estado === 'cancelada').reduce((t, s) => t + S.mensual(s), 0);
 
+  // Pagos puntuales del año
+  const puntuales = todas.filter(s => S.esPuntual(s) && (s.alta || '').slice(0, 4) === año).sort((a, b) => b.alta.localeCompare(a.alta));
+  const totalPuntual = puntuales.reduce((t, s) => t + S.importe(s), 0);
+  const porEntPuntual = {};
+  puntuales.forEach(s => { const k = s.entidad || s.nombre; porEntPuntual[k] = (porEntPuntual[k] || 0) + S.importe(s); });
+
   // Cambios de precio
   const cambios = [];
   todas.forEach(s => { const p = S.precios(s); for (let i = 1; i < p.length; i++) cambios.push({ s, fecha: p[i].desde, de: p[i - 1].importe, a: p[i].importe }); });
@@ -841,6 +875,9 @@ function renderEstadisticas() {
     ${porCat.length ? `<div class="tarjeta"><h2>Por tipo (al mes)</h2>${barras(porCat, euros)}</div>` : ''}
     ${caras.length ? `<div class="tarjeta"><h2>Las más caras (al mes)</h2>${barras(caras, euros)}</div>` : ''}
     ${porMet.length ? `<div class="tarjeta"><h2>Por forma de pago (al mes)</h2>${barras(porMet, euros)}</div>` : ''}
+    ${puntuales.length ? `<div class="tarjeta"><h2>Pagos puntuales en ${año}</h2>
+      <p style="margin:0 0 10px"><b>${euros(totalPuntual)}</b> en ${puntuales.length} ${puntuales.length === 1 ? 'pago' : 'pagos'}${puntuales.some(s => s.alta > hoy) ? ' (incluye los previstos)' : ''}.</p>
+      ${barras(Object.entries(porEntPuntual).sort((x, y) => y[1] - x[1]).map(([k, v]) => ({ nombre: k, valor: v })), euros)}</div>` : ''}
     <div class="tarjeta"><h2>Ahorro por bajas</h2>
       ${ahorroMes ? `<p style="margin:0 0 10px">Las bajas te ahorran <b>${euros(ahorroMes)}</b> al mes (${eurosRedondo(ahorroMes * 12)} al año).</p>` : ''}
       ${terminadas.length ? `<p class="peq suave" style="margin:0 0 8px">Ahorrado desde cada baja: ${euros(ahorroTotal)}</p>${barras(terminadas.map(x => ({ nombre: x.s.nombre, valor: x.ahorro })), euros)}` : (ahorroMes ? '' : '<p class="peq suave" style="margin:0">Cuando te des de baja de algo, aquí verás lo que ahorras.</p>')}
@@ -1047,7 +1084,7 @@ async function importarCSV(e) {
   const total = r.nuevas.length + r.cambios.length;
   const lista = (titulo, items) => items.length ? `<div><b>${titulo}</b><ul class="peq" style="margin:4px 0 0;padding-left:18px">${items.join('')}</ul></div>` : '';
   const html =
-    lista(`Nuevas (${r.nuevas.length})`, r.nuevas.map(n => `<li>${esc(n.datos.nombre)}${n.datos.entidad ? ' · ' + esc(n.datos.entidad) : ''} · ${euros(n.datos.importe)} ${esc(P.sufijo(n.datos.n, n.datos.unidad))} · ${ESTADOS[n.datos.estado].nombre}</li>`)) +
+    lista(`Nuevas (${r.nuevas.length})`, r.nuevas.map(n => `<li>${esc(n.datos.nombre)}${n.datos.entidad ? ' · ' + esc(n.datos.entidad) : ''} · ${euros(n.datos.importe)} ${esc(P.sufijo(n.datos.n, n.datos.unidad))} · ${n.datos.estado === 'puntual' ? 'pago del ' + (F.ddmmaaaa(n.datos.alta) || 'hoy') : ESTADOS[n.datos.estado].nombre}</li>`)) +
     lista(`Se actualizan (${r.cambios.length})`, r.cambios.map(c => `<li>${esc(c.nombre)}: ${c.lista.map(esc).join('; ')}</li>`)) +
     (r.iguales.length ? `<p class="peq suave">Sin cambios: ${r.iguales.length}</p>` : '') +
     (r.tiposNuevos.length ? `<p class="peq">Tipos nuevos: ${r.tiposNuevos.map(t => esc(t.icono + ' ' + t.nombre)).join(', ')}</p>` : '') +
@@ -1138,6 +1175,8 @@ function renderAyuda({ ancla }) {
       <li><b class="e-finalizada">Finalizada</b>: terminada. Se guarda para el historial y para calcular lo que ahorras.</li>
     </ul>
     <p>Los estados se cambian desde la ficha de cada suscripción. Cada cambio se apunta en su historial.</p>
+    <h3>Pagos puntuales</h3>
+    <p>Para donaciones y otros pagos que no se repiten: elige «Puntual» en la frecuencia y pon la fecha del pago. No tienen estados ni cuentan en el gasto «al mes»; sí cuentan en «Cobros por mes» y en «Pagos puntuales» de las estadísticas. Se ven en su propio filtro de la lista. En el CSV, la frecuencia es «Puntual».</p>
     <h3>Precios</h3>
     <p>Si sube (o baja) el precio, usa «Cambio de precio» en la ficha e indica desde cuándo. Así los gastos pasados se calculan con el precio de cada momento. Si cambias el importe desde «Editar», la app te pregunta si es un cambio de precio o una corrección.</p>
     <p>El gasto «al mes» de las anuales, trimestrales o semanales es el equivalente: una anual de 120 € cuenta como 10 € al mes.</p>
@@ -1147,7 +1186,7 @@ function renderAyuda({ ancla }) {
       <li>Antes de importar se ve qué suscripciones son nuevas, cuáles cambian y los avisos.</li>
       <li>Las que se llaman igual que una que ya existe se actualizan (sin distinguir tildes ni mayúsculas). Si cambia la cantidad, se apunta como cambio de precio desde hoy. Lo que no está en el CSV (icono, color, notas, enlace…) se conserva.</li>
       <li>Estado: «Activo», «Pausado», «En prueba» o «Cancelado». Con fecha de cancelación futura queda «Cancelada» con acceso hasta ese día; con fecha pasada, «Finalizada». «Cancelado» sin fecha se toma como terminada hoy.</li>
-      <li>Frecuencia: Mensual, Anual, Trimestral, Semestral, Semanal… o «Cada N meses».</li>
+      <li>Frecuencia: Mensual, Anual, Trimestral, Semestral, Semanal… o «Cada N meses». «Puntual» para pagos que no se repiten (el estado se ignora y «Date» es la fecha del pago; al exportar, su estado sale como «Pagado»).</li>
       <li>Los tipos que no existan se crean solos.</li>
     </ul>
     <p>Al exportar sale un CSV con esas mismas columnas, que se puede importar en Notion o volver a cargar aquí.</p>

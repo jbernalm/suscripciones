@@ -14,6 +14,7 @@
   --e-pausada: #b45309;
   --e-cancelada: #c2410c;
   --e-finalizada: #64748b;
+  --e-puntual: #7c3aed;
   --sombra: 0 1px 3px rgba(0,0,0,.08), 0 1px 2px rgba(0,0,0,.05);
   --radio: 14px;
   color-scheme: light;
@@ -34,6 +35,7 @@
   --e-pausada: #fbbf24;
   --e-cancelada: #fb8a5a;
   --e-finalizada: #94a3b8;
+  --e-puntual: #b794f6;
   --sombra: none;
   color-scheme: dark;
 }
@@ -41,7 +43,7 @@
   :root[data-tema="auto"] {
     --fondo: #0e1315; --sup: #182024; --sup2: #212b30; --texto: #e4eaec; --suave: #9aa8b0; --borde: #2c383e;
     --prim: #2bb3a3; --prim-txt: #06201d; --prim-suave: #173a37; --peligro: #fb8a5a;
-    --e-activa: #4ade80; --e-prueba: #7aa7ff; --e-pausada: #fbbf24; --e-cancelada: #fb8a5a; --e-finalizada: #94a3b8;
+    --e-activa: #4ade80; --e-prueba: #7aa7ff; --e-pausada: #fbbf24; --e-cancelada: #fb8a5a; --e-finalizada: #94a3b8; --e-puntual: #b794f6;
     --sombra: none; color-scheme: dark;
   }
 }
@@ -117,6 +119,7 @@ body.sin-tabs main { padding-bottom: calc(40px + env(safe-area-inset-bottom)); }
 .e-pausada { color: var(--e-pausada); }
 .e-cancelada { color: var(--e-cancelada); }
 .e-finalizada { color: var(--e-finalizada); }
+.e-puntual { color: var(--e-puntual); }
 button.insignia { border: 0; }
 
 /* Avisos */
