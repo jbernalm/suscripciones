@@ -79,6 +79,26 @@ function avatar(s, clase) {
   return `<div class="avatar ${clase || ''}" style="background:${esc(s.color || '#475569')}">${esc(s.icono || categoria(s.categoria).icono)}</div>`;
 }
 function insignia(estado) { const e = ESTADOS[estado]; return `<span class="insignia ${e.clase}">${e.nombre}</span>`; }
+/* Frecuencias: clave, nombre, orden y color fijo (para filtros y gráficas) */
+const FREC_COLOR = { '1|mes': '#0f766e', '1|año': '#2563eb', '3|mes': '#ea580c', '6|mes': '#db2777', 'unico': '#7c3aed',
+  '1|semana': '#ca8a04', '2|semana': '#65a30d', '2|mes': '#0891b2', '4|mes': '#dc2626' };
+const FREC_OTROS = ['#475569', '#9333ea', '#0d9488', '#b45309', '#be123c', '#4f46e5'];
+const FREC_ORDEN = ['1|mes', '1|semana', '2|semana', '2|mes', '3|mes', '4|mes', '6|mes', '1|año'];
+function frecClave(s) { return s.unidad === 'unico' ? 'unico' : s.n + '|' + s.unidad; }
+function frecNombre(clave) { if (clave === 'unico') return 'Puntual'; const [n, u] = clave.split('|'); return P.nombre(Number(n), u); }
+function frecPeso(clave) {
+  if (clave === 'unico') return 1e6;
+  const i = FREC_ORDEN.indexOf(clave);
+  if (i >= 0) return i;
+  const [n, u] = clave.split('|'); return 100 + Number(n) * ({ semana: 7, mes: 30, 'año': 365 }[u] || 1);
+}
+function frecColor(clave) {
+  if (FREC_COLOR[clave]) return FREC_COLOR[clave];
+  let h = 0; for (const c of clave) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return FREC_OTROS[h % FREC_OTROS.length];
+}
+function ordenarFrec(claves) { return claves.slice().sort((x, y) => frecPeso(x) - frecPeso(y)); }
+
 function precioTexto(s) { return euros(S.importe(s)) + ' ' + P.sufijo(s.n, s.unidad); }
 function aplicarTema() {
   document.documentElement.dataset.tema = A.tema;
@@ -292,7 +312,7 @@ function aviso(s, clase, ico, html) {
 }
 
 /* ---------- Lista ---------- */
-const filtro = { estado: 'actuales', categoria: '', orden: 'cobro', texto: '' };
+const filtro = { estado: 'actuales', categoria: '', frecuencia: '', orden: 'cobro', texto: '' };
 function fechaOrden(s) {
   switch (s.estado) {
     case 'activa': return s.proximoCobro || '9999';
@@ -313,14 +333,19 @@ function renderLista() {
   const usadas = new Set(todas.map(s => s.categoria));
   $('#filtroCategoria').innerHTML = `<option value="">Todos los tipos</option>` +
     D.categorias.filter(c => usadas.has(c.id)).map(c => `<option value="${c.id}" ${filtro.categoria === c.id ? 'selected' : ''}>${esc(c.icono + ' ' + c.nombre)}</option>`).join('');
+  const frecs = ordenarFrec([...new Set(todas.map(frecClave))]);
+  if (filtro.frecuencia && !frecs.includes(filtro.frecuencia)) filtro.frecuencia = '';
+  $('#filtroFrecuencia').innerHTML = `<option value="">Todas las frecuencias</option>` +
+    frecs.map(k => `<option value="${k}" ${filtro.frecuencia === k ? 'selected' : ''}>${esc(frecNombre(k))}</option>`).join('');
   $('#orden').value = filtro.orden;
   if ($('#buscar').value !== filtro.texto) $('#buscar').value = filtro.texto;
 
   const q = sinTildes(filtro.texto.trim());
   let lista = todas.filter(s => {
-    if (filtro.estado === 'actuales' && (s.estado === 'finalizada' || s.estado === 'puntual')) return false;
+    if (filtro.estado === 'actuales' && (s.estado === 'finalizada' || (s.estado === 'puntual' && filtro.frecuencia !== 'unico'))) return false;
     if (!['actuales', 'todas'].includes(filtro.estado) && s.estado !== filtro.estado) return false;
     if (filtro.categoria && s.categoria !== filtro.categoria) return false;
+    if (filtro.frecuencia && frecClave(s) !== filtro.frecuencia) return false;
     if (q && !sinTildes([s.nombre, s.entidad, s.notas, s.cuenta, categoria(s.categoria).nombre].join(' ')).includes(q)) return false;
     return true;
   });
@@ -345,6 +370,7 @@ function renderLista() {
 }
 $('#buscar').addEventListener('input', e => { filtro.texto = e.target.value; renderLista(); });
 $('#filtroCategoria').addEventListener('change', e => { filtro.categoria = e.target.value; renderLista(); });
+$('#filtroFrecuencia').addEventListener('change', e => { filtro.frecuencia = e.target.value; renderLista(); });
 $('#orden').addEventListener('change', e => { filtro.orden = e.target.value; renderLista(); });
 
 /* ---------- Ficha ---------- */
@@ -791,101 +817,133 @@ function barras(filas, formato) {
   const max = Math.max(...filas.map(f => f.valor), 0.0001);
   return `<div class="barras">${filas.map(f => `<div class="barra-fila"><div class="cab"><span>${esc(f.nombre)}</span><b>${formato(f.valor)}</b></div><div class="barra-fondo"><div class="barra-relleno" style="width:${(f.valor / max * 100).toFixed(1)}%;${f.color ? 'background:' + f.color : ''}"></div></div></div>`).join('')}</div>`;
 }
+let estAño = null, estMes = null;
 function renderEstadisticas() {
   const el = $('#p-estadisticas');
   const hoy = F.hoy();
   const todas = subs();
   if (!todas.length) { el.innerHTML = '<div class="vacio"><div class="grande">📊</div><p>Cuando añadas suscripciones, aquí verás cuánto gastas.</p></div>'; return; }
+
+  // Años: desde la primera alta hasta el actual (o el de un pago puntual futuro)
+  const actual = Number(hoy.slice(0, 4));
+  let min = actual, max = actual;
+  todas.forEach(s => { if (F.valida(s.alta)) { min = Math.min(min, Number(s.alta.slice(0, 4))); if (S.esPuntual(s)) max = Math.max(max, Number(s.alta.slice(0, 4))); } });
+  const años = []; for (let y = min; y <= max; y++) años.push(y);
+  if (!años.includes(estAño)) { estAño = actual; estMes = null; }
+  const año = String(estAño), esActual = estAño === actual;
+  const ini = año + '-01-01', fin = año + '-12-31';
+
+  // Cobros del año (pagados y previstos)
+  const cobros = [];
+  todas.forEach(s => { for (const c of S.cobros(s, ini, fin, hoy)) cobros.push(c); });
+  cobros.sort((x, y) => x.fecha < y.fecha ? -1 : x.fecha > y.fecha ? 1 : y.importe - x.importe);
+  const meses = F.MESES_CORTOS.map((nombre, i) => ({ nombre, largo: F.MESES[i], pag: {}, fut: {}, tot: 0, cobros: [] }));
+  const porFrec = {};
+  let pagado = 0, previsto = 0;
+  for (const c of cobros) {
+    const m = meses[Number(c.fecha.slice(5, 7)) - 1];
+    const k = frecClave(c.s);
+    (c.futuro ? m.fut : m.pag)[k] = ((c.futuro ? m.fut : m.pag)[k] || 0) + c.importe;
+    m.tot += c.importe; m.cobros.push(c);
+    porFrec[k] = porFrec[k] || { total: 0, n: 0 };
+    porFrec[k].total += c.importe; porFrec[k].n++;
+    if (c.futuro) previsto += c.importe; else pagado += c.importe;
+  }
+  const total = pagado + previsto;
+  const claves = ordenarFrec(Object.keys(porFrec));
+
+  // Gráfica apilada por frecuencia
+  const maxMes = Math.max(...meses.map(m => m.tot), 0.0001);
+  const columnas = meses.map((m, i) => {
+    let seg = '';
+    for (const k of claves.slice().reverse()) {
+      if (m.fut[k]) seg += `<div class="seg" style="height:${(m.fut[k] / maxMes * 100).toFixed(2)}%;background:${frecColor(k)};opacity:.4"></div>`;
+      if (m.pag[k]) seg += `<div class="seg" style="height:${(m.pag[k] / maxMes * 100).toFixed(2)}%;background:${frecColor(k)}"></div>`;
+    }
+    return `<button class="columna ${estMes === i ? 'sel' : ''}" data-mes="${i}" aria-label="${m.largo}: ${euros(m.tot)}"><div class="valor">${m.tot ? Math.round(m.tot) : ''}</div><div class="pila">${seg}</div><div class="mes">${m.nombre}</div></button>`;
+  }).join('');
+  const leyenda = claves.map(k => `<span><i class="punto" style="background:${frecColor(k)}"></i>${esc(frecNombre(k))}</span>`).join('');
+  let detalle = '';
+  if (estMes !== null && meses[estMes]) {
+    const m = meses[estMes];
+    detalle = `<div class="detalle-mes"><div class="cab-detalle"><b>${m.largo[0].toUpperCase() + m.largo.slice(1)} de ${año}</b><b>${euros(m.tot)}</b></div>` +
+      (m.cobros.length ? m.cobros.map(c => `<button class="cobro" data-id="${c.s.id}"><i class="punto" style="background:${frecColor(frecClave(c.s))}"></i><span class="nom">${esc(c.s.nombre)} <span class="peq suave">· ${F.corta(c.fecha)}${c.futuro ? ' · previsto' : ''}</span></span><span class="imp">${euros(c.importe)}</span></button>`).join('')
+        : '<p class="peq suave" style="margin:4px 0 0">Sin cobros este mes.</p>') + '</div>';
+  }
+
+  // Repartos del año (total cobrado)
+  const agrupar = fn => {
+    const m = {};
+    cobros.forEach(c => { const k = fn(c.s); m[k] = (m[k] || 0) + c.importe; });
+    return Object.entries(m).sort((x, y) => y[1] - x[1]);
+  };
+  const porCat = agrupar(s => s.categoria || '').map(([k, v]) => { const c = categoria(k); return { nombre: c.icono + ' ' + c.nombre, valor: v }; });
+  const porEnt = cobros.some(c => c.s.entidad) ? agrupar(s => s.entidad || '').map(([k, v]) => ({ nombre: k || 'Sin entidad', valor: v })) : [];
+  const porMet = agrupar(s => s.metodo || '').map(([k, v]) => ({ nombre: (metodo(k) || { nombre: 'Sin indicar' }).nombre, valor: v }));
+  const porSub = agrupar(s => s.id).slice(0, 6).map(([id, v]) => { const s = D.subs[id]; return { nombre: (s.icono || categoria(s.categoria).icono) + ' ' + s.nombre, valor: v, color: s.color }; });
+  const barrasFrec = claves.map(k => ({ nombre: frecNombre(k) + ' · ' + porFrec[k].n + (porFrec[k].n === 1 ? ' cobro' : ' cobros'), valor: porFrec[k].total, color: frecColor(k) }));
+
+  // Ahora (solo en el año actual)
   const activas = todas.filter(S.pagando);
   const mensual = activas.reduce((t, s) => t + S.mensual(s), 0);
-
-  // Por categoría y método (activas, al mes)
-  const agrupar = clave => {
-    const m = {};
-    activas.forEach(s => { const k = s[clave] || ''; m[k] = (m[k] || 0) + S.mensual(s); });
-    return Object.entries(m).sort((a, b) => b[1] - a[1]);
-  };
-  const porCat = agrupar('categoria').map(([k, v]) => { const c = categoria(k); return { nombre: c.icono + ' ' + c.nombre, valor: v }; });
-  const porEnt = activas.some(s => s.entidad) ? agrupar('entidad').map(([k, v]) => ({ nombre: k || 'Sin entidad', valor: v })) : [];
-  const porMet = agrupar('metodo').map(([k, v]) => ({ nombre: (metodo(k) || { nombre: 'Sin indicar' }).nombre, valor: v }));
-  const caras = activas.slice().sort((a, b) => S.mensual(b) - S.mensual(a)).slice(0, 6).map(s => ({ nombre: (s.icono || categoria(s.categoria).icono) + ' ' + s.nombre, valor: S.mensual(s), color: s.color }));
-
-  // Últimos 12 meses (cobros estimados) y próximos 12
-  const d = F.fecha(hoy);
-  const meses = [];
-  for (let i = 11; i >= 0; i--) {
-    const x = new Date(d.getFullYear(), d.getMonth() - i, 1, 12);
-    const ini = F.iso(x), fin = F.iso(new Date(x.getFullYear(), x.getMonth() + 1, 0, 12));
-    meses.push({ ini, fin, nombre: F.MESES_CORTOS[x.getMonth()], total: 0, futuro: 0 });
-  }
-  const desde12 = meses[0].ini, hasta12 = meses[11].fin, hasta = F.sumarDias(F.sumarMeses(hoy, 12), 0);
-  let pasado12 = 0, proximo12 = 0, añoPagado = 0, añoPrevisto = 0;
-  const año = hoy.slice(0, 4);
-  for (const s of todas) {
-    for (const c of S.cobros(s, desde12 < año + '-01-01' ? desde12 : año + '-01-01', hasta12 > hasta ? hasta12 : hasta, hoy)) {
-      const m = meses.find(x => c.fecha >= x.ini && c.fecha <= x.fin);
-      if (m) { if (c.futuro) m.futuro += c.importe; else m.total += c.importe; }
-      if (!c.futuro && c.fecha >= desde12) pasado12 += c.importe;
-      if (c.futuro && c.fecha <= hasta) proximo12 += c.importe;
-      if (c.fecha.slice(0, 4) === año) { if (c.futuro) añoPrevisto += c.importe; else añoPagado += c.importe; }
-    }
-  }
-  const maxMes = Math.max(...meses.map(m => m.total + m.futuro), 0.0001);
-  const columnas = meses.map(m => {
-    const tot = m.total + m.futuro;
-    return `<div class="columna"><div class="valor">${tot ? Math.round(tot) : ''}</div>
-      <div class="col futuro" style="height:${(m.futuro / maxMes * 100).toFixed(1)}%;border-radius:5px 5px 0 0;${m.futuro ? '' : 'display:none'}"></div>
-      <div class="col" style="height:${(m.total / maxMes * 100).toFixed(1)}%;${m.futuro ? 'border-radius:0 0 2px 2px' : ''}"></div>
-      <div class="mes">${m.nombre}</div></div>`;
-  }).join('');
-
-  // Ahorro por bajas
-  const terminadas = todas.filter(s => s.estado === 'finalizada').map(s => ({ s, ahorro: S.ahorro(s, hoy) })).filter(x => x.ahorro > 0).sort((a, b) => b.ahorro - a.ahorro);
-  const ahorroTotal = terminadas.reduce((t, x) => t + x.ahorro, 0);
-  const ahorroMes = todas.filter(s => s.estado === 'finalizada' || s.estado === 'cancelada').reduce((t, s) => t + S.mensual(s), 0);
+  let proximo12 = 0;
+  if (esActual) todas.forEach(s => S.cobros(s, F.sumarDias(hoy, 1), F.sumarMeses(hoy, 12), hoy).forEach(c => { proximo12 += c.importe; }));
 
   // Pagos puntuales del año
-  const puntuales = todas.filter(s => S.esPuntual(s) && (s.alta || '').slice(0, 4) === año).sort((a, b) => b.alta.localeCompare(a.alta));
+  const puntuales = todas.filter(s => S.esPuntual(s) && (s.alta || '').slice(0, 4) === año);
   const totalPuntual = puntuales.reduce((t, s) => t + S.importe(s), 0);
   const porEntPuntual = {};
   puntuales.forEach(s => { const k = s.entidad || s.nombre; porEntPuntual[k] = (porEntPuntual[k] || 0) + S.importe(s); });
 
-  // Cambios de precio
-  const cambios = [];
-  todas.forEach(s => { const p = S.precios(s); for (let i = 1; i < p.length; i++) cambios.push({ s, fecha: p[i].desde, de: p[i - 1].importe, a: p[i].importe }); });
-  cambios.sort((a, b) => b.fecha.localeCompare(a.fecha));
+  // Bajas del año: fecha de la baja (o de fin, si no hay baja apuntada)
+  const fechaBaja = s => { const h = S.historial(s).filter(x => x.estado === 'cancelada'); return h.length ? h[h.length - 1].fecha : s.estadoDesde; };
+  const bajas = todas.filter(s => (s.estado === 'cancelada' || s.estado === 'finalizada') && (fechaBaja(s) || '').slice(0, 4) === año)
+    .sort((x, y) => S.mensual(y) - S.mensual(x));
+  const ahorroMes = bajas.reduce((t, s) => t + S.mensual(s), 0);
+  const ahorrado = bajas.reduce((t, s) => t + S.ahorro(s, hoy), 0);
 
+  // Cambios de precio del año
+  const cambios = [];
+  todas.forEach(s => { const p = S.precios(s); for (let i = 1; i < p.length; i++) if (p[i].desde.slice(0, 4) === año) cambios.push({ s, fecha: p[i].desde, de: p[i - 1].importe, a: p[i].importe }); });
+  cambios.sort((x, y) => y.fecha.localeCompare(x.fecha));
+
+  const kpi = (v, t) => `<div><div class="cifra">${v}</div><div class="cifra-et">${t}</div></div>`;
+  const tarjeta = (titulo, filas, txt) => filas.length ? `<div class="tarjeta"><h2>${titulo}</h2>${txt || ''}${barras(filas, euros)}</div>` : '';
   el.innerHTML = `
-    <div class="tarjeta"><h2>Ahora</h2><div class="kpis">
-      <div><div class="cifra">${euros(mensual)}</div><div class="cifra-et">al mes</div></div>
-      <div><div class="cifra">${eurosRedondo(mensual * 12)}</div><div class="cifra-et">al año</div></div>
-      <div><div class="cifra">${activas.length}</div><div class="cifra-et">activas</div></div>
-      <div><div class="cifra">${euros(activas.length ? mensual / activas.length : 0)}</div><div class="cifra-et">media al mes por suscripción</div></div>
-    </div></div>
-    <div class="tarjeta"><h2>Cobros por mes</h2>
+    <div class="chips" id="chipsAño">${años.map(y => `<button class="chip ${y === estAño ? 'activo' : ''}" data-año="${y}">${y}</button>`).join('')}</div>
+    ${esActual ? `<div class="tarjeta"><h2>Ahora</h2><div class="kpis">
+      ${kpi(euros(mensual), 'al mes')}${kpi(eurosRedondo(mensual * 12), 'al año')}
+      ${kpi(activas.length, activas.length === 1 ? 'activa' : 'activas')}${kpi(eurosRedondo(proximo12), 'próximos 12 meses (previsto)')}
+    </div></div>` : ''}
+    <div class="tarjeta"><h2>Cobros en ${año}</h2>
+      <div class="kpis" style="margin-bottom:6px">
+        ${esActual && previsto ? kpi(eurosRedondo(pagado), 'pagado hasta hoy') + kpi(eurosRedondo(total), 'total previsto en ' + año)
+          : kpi(eurosRedondo(total), estAño > actual ? 'previsto en ' + año : 'total en ' + año) + kpi(euros(total / 12), 'media al mes')}
+      </div>
       <div class="columnas">${columnas}</div>
-      <p class="peq suave" style="margin:10px 0 0">Calculado con los precios y estados guardados. ${meses[11].futuro ? 'La parte clara del mes actual es lo que falta por cobrar. ' : ''}</p>
-      <div class="kpis" style="margin-top:12px">
-        <div><div class="cifra">${eurosRedondo(pasado12)}</div><div class="cifra-et">últimos 12 meses</div></div>
-        <div><div class="cifra">${eurosRedondo(proximo12)}</div><div class="cifra-et">próximos 12 meses (previsto)</div></div>
-        <div><div class="cifra">${eurosRedondo(añoPagado)}</div><div class="cifra-et">pagado en ${año}</div></div>
-        <div><div class="cifra">${eurosRedondo(añoPagado + añoPrevisto)}</div><div class="cifra-et">total previsto en ${año}</div></div>
-      </div></div>
-    ${porEnt.length ? `<div class="tarjeta"><h2>Por entidad (al mes)</h2>${barras(porEnt, euros)}</div>` : ''}
-    ${porCat.length ? `<div class="tarjeta"><h2>Por tipo (al mes)</h2>${barras(porCat, euros)}</div>` : ''}
-    ${caras.length ? `<div class="tarjeta"><h2>Las más caras (al mes)</h2>${barras(caras, euros)}</div>` : ''}
-    ${porMet.length ? `<div class="tarjeta"><h2>Por forma de pago (al mes)</h2>${barras(porMet, euros)}</div>` : ''}
+      <div class="leyenda">${leyenda}${esActual && previsto ? '<span class="suave">· claro: previsto</span>' : ''}</div>
+      ${detalle || '<p class="peq suave" style="margin:8px 0 0">Toca un mes para ver sus cobros. Calculado con los precios y estados guardados.</p>'}
+    </div>
+    ${tarjeta('Por frecuencia en ' + año, barrasFrec)}
+    ${tarjeta('Lo que más has pagado en ' + año, porSub)}
+    ${tarjeta('Por tipo en ' + año, porCat)}
+    ${tarjeta('Por entidad en ' + año, porEnt)}
+    ${tarjeta('Por forma de pago en ' + año, porMet)}
     ${puntuales.length ? `<div class="tarjeta"><h2>Pagos puntuales en ${año}</h2>
       <p style="margin:0 0 10px"><b>${euros(totalPuntual)}</b> en ${puntuales.length} ${puntuales.length === 1 ? 'pago' : 'pagos'}${puntuales.some(s => s.alta > hoy) ? ' (incluye los previstos)' : ''}.</p>
-      ${barras(Object.entries(porEntPuntual).sort((x, y) => y[1] - x[1]).map(([k, v]) => ({ nombre: k, valor: v })), euros)}</div>` : ''}
-    <div class="tarjeta"><h2>Ahorro por bajas</h2>
-      ${ahorroMes ? `<p style="margin:0 0 10px">Las bajas te ahorran <b>${euros(ahorroMes)}</b> al mes (${eurosRedondo(ahorroMes * 12)} al año).</p>` : ''}
-      ${terminadas.length ? `<p class="peq suave" style="margin:0 0 8px">Ahorrado desde cada baja: ${euros(ahorroTotal)}</p>${barras(terminadas.map(x => ({ nombre: x.s.nombre, valor: x.ahorro })), euros)}` : (ahorroMes ? '' : '<p class="peq suave" style="margin:0">Cuando te des de baja de algo, aquí verás lo que ahorras.</p>')}
+      ${barras(Object.entries(porEntPuntual).sort((x, y) => y[1] - x[1]).map(([k, v]) => ({ nombre: k, valor: v, color: FREC_COLOR.unico })), euros)}</div>` : ''}
+    <div class="tarjeta"><h2>Bajas en ${año}</h2>
+      ${bajas.length ? `<p style="margin:0 0 10px">${bajas.length} ${bajas.length === 1 ? 'baja' : 'bajas'}: te ahorran <b>${euros(ahorroMes)}</b> al mes (${eurosRedondo(ahorroMes * 12)} al año)${ahorrado > 0 ? '. Ahorrado hasta hoy: ' + euros(ahorrado) : ''}.</p>${barras(bajas.map(s => ({ nombre: s.nombre, valor: S.mensual(s) })), v => euros(v) + '/mes')}`
+        : `<p class="peq suave" style="margin:0">No te diste de baja de nada en ${año}.</p>`}
     </div>
-    <div class="tarjeta"><h2>Cambios de precio</h2>
+    <div class="tarjeta"><h2>Cambios de precio en ${año}</h2>
       ${cambios.length ? `<ul class="historial">${cambios.map(c => { const pct = c.de ? (c.a - c.de) / c.de * 100 : 0; return `<li><span>${esc(c.s.nombre)}<br><span class="peq suave">${F.ddmmaaaa(c.fecha)}</span></span><span style="text-align:right">${euros(c.de)} → ${euros(c.a)}<br><span class="peq ${pct >= 0 ? 'sube' : 'baja'}">${pct >= 0 ? '+' : ''}${pct.toFixed(1).replace('.', ',')} %</span></span></li>`; }).join('')}</ul>`
-        : '<p class="peq suave" style="margin:0">Aún no hay cambios de precio. Se añaden desde la ficha con «Cambio de precio».</p>'}
+        : `<p class="peq suave" style="margin:0">Sin cambios de precio en ${año}.</p>`}
     </div>`;
+  $$('#chipsAño .chip', el).forEach(b => b.onclick = () => { estAño = Number(b.dataset.año); estMes = null; renderEstadisticas(); });
+  $$('.columna', el).forEach(b => b.onclick = () => { const i = Number(b.dataset.mes); estMes = estMes === i ? null : i; renderEstadisticas(); });
+  $$('.detalle-mes .cobro', el).forEach(b => b.onclick = () => ir('ficha', { id: b.dataset.id }));
+  const ch = $('#chipsAño .activo', el); if (ch) ch.scrollIntoView({ inline: 'center', block: 'nearest' });
 }
 
 /* ---------- Ajustes ---------- */

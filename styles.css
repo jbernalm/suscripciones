@@ -166,7 +166,9 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--prim); outl
 .chip { flex: none; border: 1px solid var(--borde); background: var(--sup); border-radius: 20px; padding: 7px 13px; font-size: .88rem; white-space: nowrap; }
 .chip.activo { background: var(--prim); border-color: var(--prim); color: var(--prim-txt); font-weight: 650; }
 .chip small { opacity: .75; margin-left: 3px; }
-.fila-selects { display: flex; gap: 8px; }
+.fila-selects { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.fila-selects select { min-width: 0; }
+.fila-selects #orden { grid-column: 1 / -1; }
 .fila-selects select { padding: 9px 10px; font-size: .92rem; }
 
 .vacio { text-align: center; padding: 40px 20px; color: var(--suave); }
@@ -257,12 +259,20 @@ button.opcion:last-child { border-bottom: 0; }
 .barra-fila .cab b { white-space: nowrap; }
 .barra-fondo { height: 9px; background: var(--sup2); border-radius: 6px; overflow: hidden; }
 .barra-relleno { height: 100%; background: var(--prim); border-radius: 6px; }
-.columnas { display: flex; align-items: flex-end; gap: 4px; height: 150px; padding-top: 18px; }
-.columna { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; min-width: 0; }
-.columna .valor { font-size: .62rem; color: var(--suave); margin-bottom: 2px; white-space: nowrap; }
-.columna .col { width: 100%; background: var(--prim); border-radius: 5px 5px 2px 2px; min-height: 2px; }
-.columna .col.futuro { background: color-mix(in srgb, var(--prim) 40%, transparent); }
-.columna .mes { font-size: .7rem; color: var(--suave); margin-top: 4px; }
+.columnas { display: flex; align-items: stretch; gap: 3px; height: 170px; padding-top: 6px; }
+.columna { flex: 1; display: flex; flex-direction: column; align-items: stretch; min-width: 0; background: none; border: 0; padding: 0; border-radius: 6px; }
+.columna .valor { font-size: .6rem; color: var(--suave); text-align: center; white-space: nowrap; height: 14px; }
+.columna .pila { flex: 1; display: flex; flex-direction: column; justify-content: flex-end; border-radius: 5px 5px 2px 2px; overflow: hidden; }
+.columna .seg { width: 100%; min-height: 1px; }
+.columna .mes { font-size: .68rem; color: var(--suave); margin-top: 4px; text-align: center; }
+.columna.sel { background: var(--sup2); }
+.columna.sel .mes { color: var(--prim); font-weight: 700; }
+.leyenda { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: .8rem; margin-top: 10px; }
+.leyenda span { display: inline-flex; align-items: center; gap: 5px; }
+.punto { display: inline-block; width: 10px; height: 10px; border-radius: 3px; flex: none; }
+.detalle-mes { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--borde); }
+.detalle-mes .cab-detalle { display: flex; justify-content: space-between; margin-bottom: 4px; }
+#chipsAño { padding-top: 0; }
 .kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .kpis .cifra { font-size: 1.35rem; }
 
