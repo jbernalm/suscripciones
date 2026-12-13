@@ -2,6 +2,8 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://script.google.com https://script.googleusercontent.com; object-src 'none'; base-uri 'none'">
+<meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0f766e">
 <meta name="description" content="Registro de suscripciones: estados, cobros y gasto">
@@ -12,6 +14,7 @@
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+<div id="bloqueo" class="bloqueo" hidden></div>
 <header class="barra">
   <button id="btnAtras" class="icono-btn" aria-label="Atrás" hidden>‹</button>
   <h1 id="titulo">Suscripciones</h1>
@@ -43,6 +46,7 @@
   <section id="p-ajustes" class="pantalla" hidden></section>
   <section id="p-listas" class="pantalla" hidden></section>
   <section id="p-ayuda" class="pantalla" hidden></section>
+  <section id="p-cifrado" class="pantalla" hidden></section>
 </main>
 
 <button id="fab" class="fab" aria-label="Añadir suscripción">＋</button>
@@ -57,9 +61,11 @@
 <dialog id="dlg"><form method="dialog" id="dlgForm"></form></dialog>
 <div id="toast" role="status" aria-live="polite"></div>
 
+<script src="cripto.js"></script>
 <script src="modelo.js"></script>
 <script src="csv.js"></script>
 <script src="sync.js"></script>
+<script src="seguridad.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

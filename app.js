@@ -8,25 +8,68 @@ const sinTildes = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').
 const clonar = o => JSON.parse(JSON.stringify(o));
 
 /* ---------- Datos ---------- */
-const CLAVE_DATOS = 'susc-datos', CLAVE_AJ = 'susc-ajustes', CLAVE_NOV = 'susc-novedades';
-let D, A;
+const CLAVE_DATOS = PREFIJO + 'datos', CLAVE_AJ = PREFIJO + 'ajustes', CLAVE_NOV = PREFIJO + 'novedades', CLAVE_COLA = PREFIJO + 'cola', CLAVE_TEMA = PREFIJO + 'tema';
+let D, A, NOV = [];
+const ID_OK = /^[\w-]{1,64}$/;
 
-function cargar() {
-  try { D = JSON.parse(localStorage.getItem(CLAVE_DATOS) || 'null'); } catch (e) { D = null; }
-  D = D || {};
+/* Carga (y descifra, si hace falta) lo guardado en el móvil */
+async function cargar() {
+  const leer = async k => { try { return await Almacen.leer(k); } catch (e) { console.error(e); return null; } };
+  Sync.cargar(await leer(CLAVE_COLA));
+  D = (await leer(CLAVE_DATOS)) || {};
   D.subs = D.subs || {};
-  D.categorias = D.categorias && D.categorias.length ? D.categorias : clonar(CATEGORIAS_INICIALES);
-  D.metodos = D.metodos && D.metodos.length ? D.metodos : clonar(METODOS_INICIALES);
-  if (!D.v || D.v < 2) {
-    // v2: columnas nuevas en la hoja (Entidad, Tipo): se reenvía todo
-    D.v = 2;
-    if (Object.keys(D.subs).length) { Object.keys(D.subs).forEach(id => Sync.marcar(id)); Sync.marcarListas(); guardarDatos(); }
+  limpiarDatos(D);
+  if (!D.v || D.v < 5) {
+    // v2: columnas nuevas; v5: hoja con datos opacos o cifrados → se reenvía todo
+    D.v = 5;
+    if (Object.keys(D.subs).length) { Object.keys(D.subs).forEach(id => Sync.marcar(id)); Sync.marcarListas(); }
   }
-  try { A = JSON.parse(localStorage.getItem(CLAVE_AJ) || 'null'); } catch (e) { A = null; }
-  A = Object.assign({ tema: 'auto', diasAviso: 7, url: '', clave: '', auto: true, error: '' }, A || {});
+  A = Object.assign({ diasAviso: 7, url: '', clave: '', auto: true, error: '', ultimoEnvio: 0, criptoUrl: '' }, (await leer(CLAVE_AJ)) || {});
+  if (A.tema && !localStorage.getItem(CLAVE_TEMA)) localStorage.setItem(CLAVE_TEMA, A.tema);
+  delete A.tema;
+  const ue = localStorage.getItem(PREFIJO + 'ultimo-envio');
+  if (ue) { A.ultimoEnvio = Number(ue) || 0; localStorage.removeItem(PREFIJO + 'ultimo-envio'); }
+  NOV = (await leer(CLAVE_NOV)) || [];
+  if (!Array.isArray(NOV)) NOV = [];
+  guardarTodo(); // con cifrado, cualquier resto en claro se reescribe cifrado
 }
-function guardarDatos() { localStorage.setItem(CLAVE_DATOS, JSON.stringify(D)); }
-function guardarAjustes() { localStorage.setItem(CLAVE_AJ, JSON.stringify(A)); }
+
+/* Deja los datos en un formato seguro: ids, colores, enlaces, fechas y números válidos (vienen de la hoja, de copias o del CSV) */
+function limpiarDatos(d) {
+  const lista = (l, ini, icono) => {
+    const r = (Array.isArray(l) ? l : []).filter(x => x && ID_OK.test(x.id))
+      .map(x => Object.assign({ id: x.id, nombre: String(x.nombre || '').slice(0, 60) || 'Sin nombre' }, icono ? { icono: String(x.icono || '📦').slice(0, 8) } : {}));
+    return r.length ? r : clonar(ini);
+  };
+  d.categorias = lista(d.categorias, CATEGORIAS_INICIALES, true);
+  d.metodos = lista(d.metodos, METODOS_INICIALES, false);
+  const subsOk = {};
+  for (const [k, s] of Object.entries(d.subs || {})) {
+    if (!s || typeof s !== 'object' || !ID_OK.test(String(s.id)) || k !== s.id) continue;
+    s.nombre = String(s.nombre || 'Sin nombre').slice(0, 120);
+    ['entidad', 'cuenta', 'notas', 'icono', 'categoria', 'metodo'].forEach(c => { if (s[c] != null) s[c] = String(s[c]).slice(0, c === 'notas' ? 5000 : c === 'icono' ? 8 : 200); });
+    if (s.categoria && !ID_OK.test(s.categoria)) s.categoria = 'c-otros';
+    if (s.metodo && !ID_OK.test(s.metodo)) s.metodo = '';
+    if (!/^#[0-9a-f]{3,8}$/i.test(s.color || '')) s.color = '#475569';
+    if (s.url && !/^https?:\/\/[^\s"'<>]+$/i.test(String(s.url))) delete s.url;
+    if (!ESTADOS[s.estado]) s.estado = 'activa';
+    if (!['semana', 'mes', 'año', 'unico'].includes(s.unidad)) s.unidad = 'mes';
+    s.n = Math.max(1, Math.min(60, parseInt(s.n, 10) || 1));
+    ['alta', 'proximoCobro', 'finPrueba', 'finAcceso', 'reanuda', 'estadoDesde'].forEach(c => { if (s[c] != null && !F.valida(s[c])) delete s[c]; });
+    if (s.ancla != null) s.ancla = Math.max(1, Math.min(31, parseInt(s.ancla, 10) || 1));
+    s.precios = (Array.isArray(s.precios) ? s.precios : []).filter(p => p && F.valida(p.desde) && isFinite(Number(p.importe))).map(p => ({ desde: p.desde, importe: Number(p.importe) }));
+    if (!s.precios.length) s.precios = [{ desde: F.valida(s.alta) ? s.alta : F.hoy(), importe: 0 }];
+    s.historial = (Array.isArray(s.historial) ? s.historial : []).filter(h => h && F.valida(h.fecha) && ESTADOS[h.estado])
+      .map(h => Object.assign({ fecha: h.fecha, estado: h.estado, t: Number(h.t) || 0 }, h.auto ? { auto: String(h.auto).slice(0, 60) } : {}));
+    subsOk[k] = s;
+  }
+  d.subs = subsOk;
+  return d;
+}
+
+function guardarDatos() { Almacen.escribir(CLAVE_DATOS, D); }
+function guardarAjustes() { Almacen.escribir(CLAVE_AJ, A); }
+function guardarTodo() { guardarDatos(); guardarAjustes(); Almacen.escribir(CLAVE_NOV, NOV); Sync.guardarCola(); }
 function subs() { return Object.values(D.subs); }
 function categoria(id) { return D.categorias.find(c => c.id === id) || { id: '', nombre: 'Sin tipo', icono: '📦' }; }
 function metodo(id) { return D.metodos.find(m => m.id === id); }
@@ -47,8 +90,8 @@ function tocarListas() {
   pintarNube();
 }
 
-function novedades() { try { return JSON.parse(localStorage.getItem(CLAVE_NOV) || '[]'); } catch (e) { return []; } }
-function añadirNovedad(t) { const n = novedades(); n.push(t); localStorage.setItem(CLAVE_NOV, JSON.stringify(n.slice(-20))); }
+function novedades() { return NOV; }
+function añadirNovedad(t) { NOV.push(t); NOV = NOV.slice(-20); Almacen.escribir(CLAVE_NOV, NOV); }
 
 /* Pone al día estados programados y próximos cobros */
 function ponerAlDia() {
@@ -100,9 +143,11 @@ function frecColor(clave) {
 function ordenarFrec(claves) { return claves.slice().sort((x, y) => frecPeso(x) - frecPeso(y)); }
 
 function precioTexto(s) { return euros(S.importe(s)) + ' ' + P.sufijo(s.n, s.unidad); }
+function temaActual() { return localStorage.getItem(CLAVE_TEMA) || 'auto'; }
 function aplicarTema() {
-  document.documentElement.dataset.tema = A.tema;
-  const oscuro = A.tema === 'oscuro' || (A.tema === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+  const tema = temaActual();
+  document.documentElement.dataset.tema = tema;
+  const oscuro = tema === 'oscuro' || (tema === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
   $('meta[name="theme-color"]').content = oscuro ? '#182024' : '#0f766e';
 }
 
@@ -181,7 +226,7 @@ function campoFecha(nombre, etiqueta, valor, requerido, ayuda) {
 
 /* ---------- Navegación ---------- */
 const RAICES = ['inicio', 'lista', 'estadisticas', 'ajustes'];
-const TITULOS = { inicio: 'Suscripciones', lista: 'Mis suscripciones', estadisticas: 'Estadísticas', ajustes: 'Ajustes', ayuda: 'Ayuda' };
+const TITULOS = { cifrado: 'Cifrado y PIN', inicio: 'Suscripciones', lista: 'Mis suscripciones', estadisticas: 'Estadísticas', ajustes: 'Ajustes', ayuda: 'Ayuda' };
 const pila = [{ p: 'inicio' }];
 const actual = () => pila[pila.length - 1];
 
@@ -194,7 +239,7 @@ function mostrar() {
   $('#fab').hidden = !(p === 'inicio' || p === 'lista');
   $$('#tabs button').forEach(b => b.classList.toggle('activo', b.dataset.tab === p));
   $('#titulo').textContent = TITULOS[p] || '';
-  const render = { inicio: renderInicio, lista: renderLista, ficha: renderFicha, editor: renderEditor, estadisticas: renderEstadisticas, ajustes: renderAjustes, listas: renderListas, ayuda: renderAyuda }[p];
+  const render = { inicio: renderInicio, lista: renderLista, ficha: renderFicha, editor: renderEditor, estadisticas: renderEstadisticas, ajustes: renderAjustes, listas: renderListas, ayuda: renderAyuda, cifrado: Seguridad.renderActivar }[p];
   if (render) render(params || {});
   $('#contenido').scrollTop = (actual().scroll || 0);
 }
@@ -304,7 +349,7 @@ function renderInicio() {
 
   $$('[data-id]', el).forEach(b => b.onclick = () => ir('ficha', { id: b.dataset.id }));
   $$('[data-estado]', el).forEach(b => b.onclick = () => { filtro.estado = b.dataset.estado; irTab('lista'); });
-  if ($('#vistoNov')) $('#vistoNov').onclick = () => { localStorage.removeItem(CLAVE_NOV); renderInicio(); };
+  if ($('#vistoNov')) $('#vistoNov').onclick = () => { NOV = []; Almacen.escribir(CLAVE_NOV, NOV); renderInicio(); };
   if ($('#avisoSync')) $('#avisoSync').onclick = () => enviarAhora(false);
 }
 function aviso(s, clase, ico, html) {
@@ -444,7 +489,7 @@ function renderFicha({ id }) {
     </div>
     ${acciones.length ? `<div class="tarjeta"><h2>Estado</h2><div class="acciones-estado">${acciones.map(([e, t]) => `<button class="btn" data-a="${e}">${t}</button>`).join('')}</div></div>` : ''}
     <div class="tarjeta"><dl class="datos" style="margin:0">${datos.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>
-      ${s.url ? `<p style="margin:14px 0 0"><a href="${esc(s.url)}" target="_blank" rel="noopener">Gestionar o dar de baja ↗</a></p>` : ''}</div>
+      ${s.url && /^https?:\/\//i.test(s.url) ? `<p style="margin:14px 0 0"><a href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">Gestionar o dar de baja ↗</a></p>` : ''}</div>
     ${s.notas ? `<div class="tarjeta"><h2>Notas</h2><div class="notas">${esc(s.notas)}</div></div>` : ''}
     ${puntual ? '' : `<div class="tarjeta"><h2>Historial de precios</h2><ul class="historial">${htmlPrecios}</ul>
       <button class="btn ancho" id="cambiarPrecio" style="margin-top:10px">Cambio de precio</button></div>
@@ -954,13 +999,14 @@ async function versionApp() {
 function textoEstadoSync() {
   if (!A.url) return '<span class="suave">Sin configurar. Los datos solo están en este móvil.</span>';
   const n = Sync.pendientes();
-  const ult = Number(localStorage.getItem('susc-ultimo-envio') || 0);
+  if (!A.clave) return '<span class="mal">⚠ Falta la clave del script: sin ella no se envía nada.</span>';
+  const ult = Number(A.ultimoEnvio || 0);
   if (A.error && n) return `<span class="mal">⚠ ${esc(A.error)} · ${n} pendiente${n > 1 ? 's' : ''}</span>`;
   return `<span class="ok">✔ ${n ? n + ' cambio' + (n > 1 ? 's' : '') + ' pendiente' + (n > 1 ? 's' : '') : 'Todo enviado'}</span>${ult ? `<span class="suave"> · último envío: ${new Date(ult).toLocaleString('es-ES', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>` : ''}`;
 }
 function renderAjustes() {
   const el = $('#p-ajustes');
-  el.innerHTML = `
+  el.innerHTML = Seguridad.tarjetaAjustes() + `
     <div class="tarjeta"><h2>General</h2>
       <div class="opcion"><span>Tema</span><select id="a-tema"><option value="auto">Automático</option><option value="claro">Claro</option><option value="oscuro">Oscuro</option></select></div>
       <div class="opcion"><span>Avisar con antelación<br><span class="peq suave">Fin de pruebas, cobros anuales…</span></span><select id="a-dias"><option value="3">3 días</option><option value="7">7 días</option><option value="14">14 días</option><option value="30">30 días</option></select></div>
@@ -969,7 +1015,7 @@ function renderAjustes() {
     </div>
     <div class="tarjeta"><h2>Copia en Drive (hoja de Google)</h2>
       <div class="campo"><label for="a-url">URL del script (termina en /exec)</label><input id="a-url" type="url" value="${esc(A.url)}" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off"></div>
-      <div class="campo"><label for="a-clave">Clave (la de Codigo.gs; opcional)</label><input id="a-clave" value="${esc(A.clave)}" autocomplete="off"></div>
+      <div class="campo"><label for="a-clave">Clave del script (obligatoria, la de <code>CLAVE</code> en Codigo.gs)</label><input id="a-clave" type="password" value="${esc(A.clave)}" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
       <div class="opcion"><span>Enviar los cambios automáticamente</span>${interruptor('a-auto', A.auto)}</div>
       <div class="botones" style="margin-top:8px"><button class="btn" id="a-probar">Probar</button><button class="btn" id="a-enviar">Enviar todo</button></div>
       <button class="btn ancho" id="a-restaurar" style="margin-top:8px">Restaurar desde Drive</button>
@@ -989,35 +1035,40 @@ function renderAjustes() {
       <button class="opcion" id="a-ayuda"><span>Ayuda</span><span class="suave">›</span></button>
       <div class="opcion"><span>Versión</span><span class="suave" id="a-version">…</span></div>
     </div>`;
-  $('#a-tema').value = A.tema;
+  $('#a-tema').value = temaActual();
+  Seguridad.enlazarAjustes();
   $('#a-dias').value = String(A.diasAviso);
   versionApp().then(v => { if ($('#a-version')) $('#a-version').textContent = v; });
-  $('#a-tema').onchange = e => { A.tema = e.target.value; guardarAjustes(); aplicarTema(); };
+  $('#a-tema').onchange = e => { localStorage.setItem(CLAVE_TEMA, e.target.value); aplicarTema(); };
   $('#a-dias').onchange = e => { A.diasAviso = Number(e.target.value); guardarAjustes(); };
   $('#a-cat').onclick = () => ir('listas', { tipo: 'categorias' });
   $('#a-met').onclick = () => ir('listas', { tipo: 'metodos' });
   const leerDrive = () => {
     const url = $('#a-url').value.trim(), clave = $('#a-clave').value.trim();
     const cambioUrl = url !== A.url;
+    if (url !== A.url || clave !== A.clave) A.error = '';
     A.url = url; A.clave = clave; guardarAjustes(); pintarNube();
+    if ($('#a-estado')) $('#a-estado').innerHTML = textoEstadoSync();
     return cambioUrl;
   };
   $('#a-url').onchange = async () => {
     const cambio = leerDrive();
+    if (cambio && A.url && !A.clave) { toast('Pon también la clave del script'); return; }
     if (cambio && A.url && !subs().length) {
       if (await confirmar('¿Restaurar desde Drive?', 'Este móvil no tiene suscripciones. ¿Quieres traer las que haya en la hoja?', 'Restaurar')) restaurar();
     } else if (cambio && A.url && subs().length) {
       if (await confirmar('¿Enviar todo a la hoja?', 'Para que la hoja tenga todas las suscripciones de este móvil.', 'Enviar')) enviarAhora(false, true);
     }
   };
-  $('#a-clave').onchange = leerDrive;
+  $('#a-clave').onchange = () => { leerDrive(); if (A.clave && A.clave.length < 16) toast('La clave tiene que tener al menos 16 caracteres, como en el script', 3500); };
   $('#a-auto').onchange = e => { A.auto = e.target.checked; guardarAjustes(); programarEnvio(); };
   $('#a-probar').onclick = async () => {
     leerDrive();
     if (!A.url) { toast('Pon primero la URL del script'); return; }
+    if (!A.clave) { toast('Pon la clave del script'); return; }
     const est = $('#a-estado');
     est.innerHTML = '<span class="suave">Probando…</span>';
-    try { const r = await Sync.probar({ url: A.url, clave: A.clave }); est.innerHTML = `<span class="ok">✔ Conectado con «${esc(r.hoja || 'la hoja')}» · ${r.filas || 0} suscripciones en la hoja</span>`; }
+    try { const r = await Sync.probar({ url: A.url, clave: A.clave }); est.innerHTML = `<span class="ok">✔ Conectado con «${esc(r.hoja || 'la hoja')}» · ${r.filas || 0} filas${r.cripto ? ' · hoja cifrada' : ''}</span>${r.antigua ? `<br><span class="mal">⚠ La hoja conserva ${r.antigua} filas sin cifrar de la versión anterior (pestaña «suscripciones»). Mejor usa una hoja nueva.</span>` : ''}`; }
     catch (e) { est.innerHTML = `<span class="mal">✖ ${esc(mensajeError(e))}</span>`; }
   };
   $('#a-enviar').onclick = () => { leerDrive(); enviarAhora(false, true); };
@@ -1031,9 +1082,10 @@ function renderAjustes() {
   $('#a-archivo-csv').onchange = importarCSV;
   $('#a-csv-exp').onclick = exportarCSV;
   $('#a-borrar').onclick = async () => {
-    if (!await confirmar('¿Borrar los datos de este móvil?', 'Se borran todas las suscripciones, tipos y formas de pago de este móvil. La hoja de Google no se toca.', 'Borrar todo', true)) return;
-    localStorage.removeItem(CLAVE_DATOS); localStorage.removeItem(CLAVE_NOV); Sync.vaciar();
-    cargar(); toast('Datos borrados'); irTab('inicio'); pintarNube();
+    if (!await confirmar('¿Borrar los datos de este móvil?', 'Se borran todas las suscripciones, ajustes, el PIN y las claves de este móvil. La hoja de Google no se toca.' + (Seguridad.cifrado() ? ' Para recuperar los datos desde la hoja hará falta tu frase de cifrado.' : ''), 'Borrar todo', true)) return;
+    await Almacen.esperar();
+    Almacen.borrarTodo();
+    location.reload();
   };
 }
 
@@ -1090,14 +1142,29 @@ function renderListas({ tipo }) {
   $('#l-nueva').onclick = () => editar(null);
 }
 
-function exportar() {
-  const datos = { app: 'suscripciones', version: 1, fecha: new Date().toISOString(), subs: D.subs, categorias: D.categorias, metodos: D.metodos };
-  const blob = new Blob([JSON.stringify(datos, null, 1)], { type: 'application/json' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = 'suscripciones-' + F.hoy() + '.json';
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+function descargar(texto, nombre, tipo) {
+  const blob = new Blob([texto], { type: tipo });
+  const enlace = document.createElement('a');
+  enlace.href = URL.createObjectURL(blob);
+  enlace.download = nombre;
+  document.body.appendChild(enlace); enlace.click(); enlace.remove();
+  setTimeout(() => URL.revokeObjectURL(enlace.href), 5000);
+}
+async function exportar() {
+  const datos = { subs: D.subs, categorias: D.categorias, metodos: D.metodos };
+  let copia;
+  if (Seguridad.cifrado()) {
+    const r = await dialogo({
+      titulo: 'Exportar copia', texto: 'La copia cifrada solo se abre con tu frase de cifrado.', columna: true,
+      botones: [{ id: 'cifrada', txt: 'Copia cifrada (recomendada)', clase: 'prim' }, { id: 'clara', txt: 'Copia sin cifrar' }, { id: 'cancelar', txt: 'Cancelar' }],
+    });
+    if (!r.boton) return;
+    if (r.boton === 'clara' && !await confirmar('¿Copia sin cifrar?', 'Cualquiera que tenga el archivo podrá leer todas tus suscripciones. Guárdalo en un sitio seguro y bórralo cuando ya no lo necesites.', 'Exportar sin cifrar', true)) return;
+    copia = r.boton === 'cifrada'
+      ? { app: 'suscripciones', version: 2, fecha: new Date().toISOString(), cifrado: true, sobre: Seguridad.sobreFrase(), c: await Cripto.cifrar(Almacen.dek, datos, 'copia') }
+      : Object.assign({ app: 'suscripciones', version: 1, fecha: new Date().toISOString() }, datos);
+  } else copia = Object.assign({ app: 'suscripciones', version: 1, fecha: new Date().toISOString() }, datos);
+  descargar(JSON.stringify(copia, null, 1), 'suscripciones-' + F.hoy() + (copia.cifrado ? '-cifrada' : '') + '.json', 'application/json');
   toast('Copia descargada');
 }
 async function importar(e) {
@@ -1106,10 +1173,24 @@ async function importar(e) {
   if (!f) return;
   let j;
   try { j = JSON.parse(await f.text()); } catch (err) { toast('El archivo no es una copia válida'); return; }
-  if (!j || j.app !== 'suscripciones' || typeof j.subs !== 'object') { toast('El archivo no es una copia de esta app'); return; }
-  const n = Object.keys(j.subs).length;
+  if (!j || j.app !== 'suscripciones') { toast('El archivo no es una copia de esta app'); return; }
+  if (j.cifrado) {
+    const r = await dialogo({
+      titulo: 'Copia cifrada', texto: 'Escribe la frase de cifrado con la que se hizo la copia.',
+      html: '<div class="dlg-campo"><label>Frase de cifrado</label><input type="password" name="frase" autocomplete="off" autocapitalize="off" spellcheck="false" required></div>',
+      botones: [{ id: 'cancelar', txt: 'Cancelar' }, { id: 'ok', txt: 'Abrir', clase: 'prim' }],
+    });
+    if (r.boton !== 'ok') return;
+    try {
+      const dek = await Cripto.abrir(j.sobre, r.datos.frase.trim(), false);
+      j = Object.assign({ app: 'suscripciones' }, await Cripto.descifrar(dek, j.c, 'copia'));
+    } catch (err) { toast('La frase no es correcta o la copia está dañada'); return; }
+  }
+  if (typeof j.subs !== 'object' || !j.subs) { toast('El archivo no es una copia de esta app'); return; }
+  const nuevo = limpiarDatos({ subs: j.subs, categorias: j.categorias, metodos: j.metodos });
+  const n = Object.keys(nuevo.subs).length;
   if (!await confirmar('¿Importar la copia?', 'Tiene ' + n + ' suscripciones. Sustituye todo lo que hay en este móvil.', 'Importar', true)) return;
-  D.subs = j.subs; D.categorias = j.categorias || clonar(CATEGORIAS_INICIALES); D.metodos = j.metodos || clonar(METODOS_INICIALES);
+  D.subs = nuevo.subs; D.categorias = nuevo.categorias; D.metodos = nuevo.metodos;
   guardarDatos();
   Sync.vaciar();
   Object.keys(D.subs).forEach(id => Sync.marcar(id));
@@ -1121,14 +1202,9 @@ async function importar(e) {
 }
 
 /* ---------- CSV ---------- */
-function exportarCSV() {
-  const texto = CSV.exportar(subs(), D.categorias, F.hoy());
-  const blob = new Blob([texto], { type: 'text/csv;charset=utf-8' });
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = 'suscripciones-' + F.hoy() + '.csv';
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+async function exportarCSV() {
+  if (Seguridad.cifrado() && !await confirmar('El CSV sale sin cifrar', 'Cualquiera que tenga el archivo podrá leer tus suscripciones. Guárdalo en un sitio seguro y bórralo cuando lo hayas importado en Notion.', 'Exportar')) return;
+  descargar(CSV.exportar(subs(), D.categorias, F.hoy()), 'suscripciones-' + F.hoy() + '.csv', 'text/csv;charset=utf-8');
   toast('CSV descargado (' + subs().length + ')');
 }
 async function importarCSV(e) {
@@ -1153,7 +1229,7 @@ async function importarCSV(e) {
   }
   const res = await dialogo({ titulo: 'Importar ' + f.name, html, foco: false, botones: [{ id: 'cancelar', txt: 'Cancelar' }, { id: 'ok', txt: 'Importar ' + total, clase: 'prim' }] });
   if (res.boton !== 'ok') return;
-  if (r.tiposNuevos.length) { D.categorias.push(...r.tiposNuevos); tocarListas(); }
+  if (r.tiposNuevos.length) { D.categorias.push(...r.tiposNuevos); limpiarDatos(D); tocarListas(); }
   for (const n of r.nuevas) tocar(CSV.crear(n.datos, hoy));
   for (const c of r.cambios) if (D.subs[c.id]) tocar(CSV.actualizar(D.subs[c.id], c.datos, hoy));
   toast('Importado: ' + r.nuevas.length + (r.nuevas.length === 1 ? ' nueva, ' : ' nuevas, ') + r.cambios.length + (r.cambios.length === 1 ? ' actualizada' : ' actualizadas'), 3500);
@@ -1166,20 +1242,25 @@ let envioT;
 function contexto() { return { url: A.url, clave: A.clave, subs: D.subs, categorias: D.categorias, metodos: D.metodos }; }
 function programarEnvio() {
   clearTimeout(envioT);
-  if (A.url && A.auto && navigator.onLine !== false) envioT = setTimeout(() => enviarAhora(true), 4000);
+  if (A.url && A.clave && A.auto && navigator.onLine !== false) envioT = setTimeout(() => enviarAhora(true), 4000);
 }
 function mensajeError(e) {
   const m = String(e && e.message || e);
   if (/Failed to fetch|NetworkError|Load failed/i.test(m)) return navigator.onLine === false ? 'Sin conexión' : 'No se puede conectar con el script';
+  if (/Falta la CLAVE en el script/.test(m)) return 'El script no tiene clave: ábrelo, escribe en CLAVE una frase de 16 caracteres o más, guarda y publica una versión nueva de la implementación';
+  if (/Clave incorrecta/.test(m)) return 'Clave incorrecta: tiene que ser la misma que CLAVE en el script';
+  if (/Bloqueado por intentos/.test(m)) return 'El script está bloqueado 15 minutos por demasiadas claves incorrectas';
   return m;
 }
 async function enviarAhora(silencioso, todo, keepalive) {
   if (!A.url) { if (!silencioso) { toast('Configura la copia en Drive en Ajustes'); } return; }
+  if (!A.clave) { if (!silencioso) toast('Falta la clave del script (Ajustes → Copia en Drive)'); return; }
   const nube = $('#btnNube');
   nube.classList.add('enviando');
   try {
+    await Seguridad.asegurarHoja();
     const r = await Sync.enviar(contexto(), { todo, keepalive });
-    A.error = ''; guardarAjustes();
+    A.error = ''; if (r.enviados) A.ultimoEnvio = Date.now(); guardarAjustes();
     if (!silencioso) toast(r.enviados ? 'Enviado a Drive (' + r.enviados + ')' : 'Todo estaba enviado');
   } catch (e) {
     A.error = mensajeError(e); guardarAjustes();
@@ -1202,21 +1283,31 @@ $('#btnNube').addEventListener('click', () => enviarAhora(false));
 
 async function restaurar() {
   if (!A.url) { toast('Pon primero la URL del script'); return; }
+  if (!A.clave) { toast('Pon la clave del script'); return; }
   if (subs().length && !await confirmar('¿Restaurar desde Drive?', 'Se sustituye todo lo de este móvil por lo que hay en la hoja.', 'Restaurar', true)) return;
-  toast('Leyendo la hoja…', 8000);
   try {
-    const r = await Sync.leer(contexto());
-    D.subs = r.subs;
-    if (r.listas && r.listas.categorias && r.listas.categorias.length) D.categorias = r.listas.categorias;
-    if (r.listas && r.listas.metodos && r.listas.metodos.length) D.metodos = r.listas.metodos;
-    guardarDatos();
-    Sync.vaciar();
-    A.error = ''; guardarAjustes();
-    ponerAlDia();
-    toast('Restauradas ' + Object.keys(r.subs).length + ' suscripciones');
-    irTab('inicio');
-  } catch (e) { toast('✖ ' + mensajeError(e), 4000); }
+    const sobre = await Sync.leerCripto(contexto());
+    if (sobre && !Seguridad.cifrado()) { if (!await Seguridad.unirseConFrase(sobre)) return; }
+    toast('Leyendo la hoja…', 8000);
+    await restaurarDe(await Sync.leer(contexto(), Almacen.dek));
+  } catch (e) { toast('✖ ' + mensajeError(e), 4500); }
   pintarNube();
+}
+/* Sustituye los datos del móvil por los leídos de la hoja */
+async function restaurarDe(r) {
+  const nuevo = limpiarDatos({ subs: r.subs, categorias: r.listas && r.listas.categorias, metodos: r.listas && r.listas.metodos });
+  D.subs = nuevo.subs;
+  if (r.listas) { D.categorias = nuevo.categorias; D.metodos = nuevo.metodos; }
+  guardarDatos();
+  Sync.vaciar();
+  A.error = ''; guardarAjustes();
+  ponerAlDia();
+  toast('Restauradas ' + Object.keys(D.subs).length + ' suscripciones');
+  irTab('inicio');
+  if (r.enClaro && Seguridad.cifrado()) {
+    const c = await confirmar('Hay datos sin cifrar en la hoja', 'La hoja tenía ' + r.enClaro + ' filas sin cifrar (de una versión anterior). ¿Las envío ahora cifradas? Después, lo más seguro es pasar a una hoja nueva y borrar la antigua.', 'Cifrarlas');
+    if (c) { Object.keys(D.subs).forEach(id => Sync.marcar(id)); Sync.marcarListas(); await enviarAhora(false, true); }
+  }
 }
 
 /* ---------- Ayuda ---------- */
@@ -1250,14 +1341,24 @@ function renderAyuda({ ancla }) {
     <p>Al exportar sale un CSV con esas mismas columnas, que se puede importar en Notion o volver a cargar aquí.</p>
     <h3>Cálculos aproximados</h3>
     <p>«Pagado», «Cobros por mes» y el ahorro se calculan con las fechas, los precios y los estados guardados. Son una estimación, no un extracto del banco.</p>
+    <h3>Seguridad: cifrado y PIN</h3>
+    <p>En Ajustes → Seguridad puedes activar el cifrado. Eliges una <b>frase de cifrado</b> (16 caracteres o más) y un <b>PIN</b> de 6 cifras:</p>
+    <ul>
+      <li>Los datos de este móvil y los de la hoja de Google se guardan cifrados. Ni Google ni nadie con la URL del script puede leerlos.</li>
+      <li>La app pide el PIN al abrirla y tras 5 minutos fuera de ella. También puedes desbloquearla con la huella, si el móvil lo permite.</li>
+      <li>Con 5 PIN incorrectos, o con «¿Olvidaste el PIN?», se pide la frase y eliges un PIN nuevo.</li>
+      <li>En un móvil nuevo, al restaurar desde Drive se pide la frase.</li>
+      <li><b>Si olvidas la frase, nadie puede recuperar los datos.</b> Guárdala en un gestor de contraseñas o en papel.</li>
+    </ul>
     <h3 id="ayuda-drive">Copia en Drive</h3>
     <ol>
-      <li>Crea una hoja de cálculo nueva en Google Drive (por ejemplo, «Suscripciones»).</li>
-      <li>Menú <b>Extensiones → Apps Script</b>. Borra lo que haya y pega el contenido de <code>Codigo.gs</code>. Si quieres, pon una clave en <code>CLAVE</code>. Guarda.</li>
-      <li><b>Implementar → Nueva implementación</b> → tipo «Aplicación web». Ejecutar como: <b>Yo</b>. Quién tiene acceso: <b>Cualquier usuario</b>. Autoriza los permisos.</li>
+      <li>Crea una hoja de cálculo nueva en Google Drive.</li>
+      <li>Menú <b>Extensiones → Apps Script</b>. Borra lo que haya y pega el contenido de <code>Codigo.gs</code>. Escribe en <code>CLAVE</code> una frase de 20 caracteres o más que no uses en otro sitio (no la frase de cifrado). Guarda.</li>
+      <li>Elige la función <b>preparar</b> y pulsa <b>Ejecutar</b>: crea las pestañas y pide los permisos.</li>
+      <li><b>Implementar → Nueva implementación</b> → tipo «Aplicación web». Ejecutar como: <b>Yo</b>. Quién tiene acceso: <b>Cualquier usuario</b>.</li>
       <li>Copia la URL que termina en <code>/exec</code> y pégala en Ajustes → Copia en Drive, con la misma clave. Pulsa «Probar».</li>
     </ol>
-    <p>Las pestañas <code>suscripciones</code> y <code>listas</code> se crean solas. La última columna (<code>datos</code>) es la que sirve para restaurar: no la borres.</p>
+    <p>La pestaña <code>datos</code> solo guarda textos que abre la app (cifrados, si has activado el cifrado). No la edites a mano. Tras 10 claves incorrectas, el script se bloquea 15 minutos.</p>
     <p>Los cambios se envían a los 4 segundos, al abrir la app, al volver la conexión y al salir. El número junto a la nube ☁ son los cambios pendientes; tócala para enviarlos ya.</p>
     <p>En un móvil nuevo: instala la app, pon la URL y la clave y pulsa «Restaurar desde Drive».</p>
     <h3>Instalar en el móvil</h3>
@@ -1267,10 +1368,19 @@ function renderAyuda({ ancla }) {
 }
 
 /* ---------- Arranque ---------- */
+function registrarSW() {
+  if (!('serviceWorker' in navigator)) return;
+  const habiaControlador = !!navigator.serviceWorker.controller;
+  let recargando = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!habiaControlador || recargando) return;
+    if (actual().p === 'editor' && editorSucio()) return; // no perder lo que se está escribiendo
+    recargando = true;
+    location.reload();
+  });
+  navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});
+}
 function iniciar() {
-  cargar();
-  aplicarTema();
-  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', aplicarTema);
   ponerAlDia();
   history.replaceState({ base: 1 }, '');
   mostrar();
@@ -1279,27 +1389,25 @@ function iniciar() {
   window.addEventListener('online', () => { if (A.url && Sync.pendientes()) enviarAhora(true); });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
-      if (A.url && A.auto && Sync.pendientes()) { clearTimeout(envioT); enviarAhora(true, false, true); }
+      if (A.url && A.clave && A.auto && Sync.pendientes()) { clearTimeout(envioT); enviarAhora(true, false, true); }
     } else {
       const antes = JSON.stringify(D.subs);
       ponerAlDia();
-      if (JSON.stringify(D.subs) !== antes || actual().p === 'inicio') { if (!['editor'].includes(actual().p)) mostrar(); }
+      if (JSON.stringify(D.subs) !== antes || actual().p === 'inicio') { if (!['editor', 'cifrado'].includes(actual().p)) mostrar(); }
     }
   });
   // Al cambiar de día con la app abierta
   let dia = F.hoy();
-  setInterval(() => { if (F.hoy() !== dia) { dia = F.hoy(); ponerAlDia(); if (actual().p !== 'editor') mostrar(); } }, 60000);
-
-  if ('serviceWorker' in navigator) {
-    const habiaControlador = !!navigator.serviceWorker.controller;
-    let recargando = false;
-    navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (!habiaControlador || recargando) return;
-      if (actual().p === 'editor' && editorSucio()) return; // no perder lo que se está escribiendo
-      recargando = true;
-      location.reload();
-    });
-    navigator.serviceWorker.register('sw.js').then(r => r.update()).catch(() => {});
-  }
+  setInterval(() => { if (F.hoy() !== dia) { dia = F.hoy(); ponerAlDia(); if (!['editor', 'cifrado'].includes(actual().p)) mostrar(); } }, 60000);
 }
-iniciar();
+async function arrancar() {
+  aplicarTema();
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', aplicarTema);
+  registrarSW();
+  Seguridad.vigilarBloqueo();
+  if (Seguridad.cifrado()) await Seguridad.pedirDesbloqueo();
+  await cargar();
+  iniciar();
+  setTimeout(() => Seguridad.ofrecerActivar(), 600);
+}
+arrancar();

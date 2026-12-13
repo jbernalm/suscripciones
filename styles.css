@@ -309,3 +309,27 @@ code { background: var(--sup2); padding: 1px 5px; border-radius: 5px; font-size:
 .btn.prim.peligro-fondo { background: var(--peligro); border-color: var(--peligro); color: #fff; }
 .nube.enviando { animation: latido 1s ease-in-out infinite; }
 @keyframes latido { 50% { opacity: .5; } }
+
+/* Pantalla de bloqueo */
+body.bloqueado .barra, body.bloqueado main, body.bloqueado .tabs, body.bloqueado .fab { visibility: hidden; }
+.bloqueo { position: fixed; inset: 0; z-index: 50; background: var(--fondo); display: flex; align-items: center; justify-content: center; padding: 20px; overflow-y: auto; }
+.bl-caja { width: 100%; max-width: 340px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.bl-icono { width: 64px; height: 64px; border-radius: 16px; }
+.bl-app { font-weight: 700; font-size: 1.2rem; }
+.bl-titulo { color: var(--suave); }
+.bl-puntos { display: flex; gap: 14px; margin: 10px 0 4px; }
+.bl-puntos i { width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--suave); }
+.bl-puntos i.lleno { background: var(--prim); border-color: var(--prim); }
+.bl-puntos.agitar { animation: agitar .35s; }
+@keyframes agitar { 25% { transform: translateX(-8px); } 75% { transform: translateX(8px); } }
+.bl-msg { min-height: 2.6em; font-size: .9rem; color: var(--suave); }
+.bl-msg.mal { color: var(--peligro); }
+.bl-teclado { display: grid; grid-template-columns: repeat(3, 76px); gap: 14px 22px; margin: 4px 0 6px; }
+.bl-teclado button { width: 76px; height: 76px; border-radius: 50%; border: 1px solid var(--borde); background: var(--sup); font-size: 1.7rem; font-weight: 500; }
+.bl-teclado button:active { background: var(--prim-suave); }
+.bl-teclado .bl-huella { color: var(--prim); }
+.bl-frase { display: flex; flex-direction: column; gap: 10px; width: 100%; }
+.bl-frase input { padding: 13px; border-radius: 12px; border: 1px solid var(--borde); background: var(--sup); font-size: 1rem; }
+.bl-enlace { background: none; border: 0; color: var(--prim); font-size: .95rem; padding: 10px; }
+.mal { color: var(--peligro); }
+.aviso-cripto { border-color: var(--e-cancelada); }
