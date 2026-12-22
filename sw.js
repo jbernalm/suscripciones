@@ -1,9 +1,11 @@
 /* Funcionamiento sin conexión. En cada cambio de la app hay que subir VERSION (v1, v2, v3…). */
-const VERSION = 'v5';
+const VERSION = 'v6';
 const CACHE = 'suscripciones-' + VERSION;
 const ARCHIVOS = [
   './',
   'index.html',
+  'iconos.js',
+  'manrope.woff2',
   'cripto.js',
   'seguridad.js',
   'styles.css',

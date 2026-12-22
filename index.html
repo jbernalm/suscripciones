@@ -1,11 +1,11 @@
 <!DOCTYPE html>
-<html lang="es">
+<html lang="es" data-tema="claro">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://script.google.com https://script.googleusercontent.com; object-src 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' https://script.google.com https://script.googleusercontent.com; object-src 'none'; base-uri 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0f766e">
+<meta name="theme-color" content="#ebdcc8">
 <meta name="description" content="Registro de suscripciones: estados, cobros y gasto">
 <title>Suscripciones</title>
 <link rel="manifest" href="manifest.webmanifest">
@@ -16,16 +16,17 @@
 <body>
 <div id="bloqueo" class="bloqueo" hidden></div>
 <header class="barra">
-  <button id="btnAtras" class="icono-btn" aria-label="Atrás" hidden>‹</button>
+  <button id="btnAtras" class="icono-btn" aria-label="Atrás" hidden></button>
   <h1 id="titulo">Suscripciones</h1>
-  <button id="btnNube" class="nube" aria-label="Copia en Drive" hidden>☁<span id="numPendientes"></span></button>
+  <button id="btnNube" class="nube" aria-label="Copia en Drive" hidden><b id="icoNube"></b><span id="numPendientes"></span></button>
 </header>
 
 <main id="contenido">
   <section id="p-inicio" class="pantalla"></section>
   <section id="p-lista" class="pantalla" hidden>
     <div class="filtros">
-      <input id="buscar" type="search" placeholder="Buscar…" autocomplete="off">
+      <div id="ambitoLista"></div>
+      <div class="buscador"><span id="icoBuscar"></span><input id="buscar" type="search" placeholder="Buscar…" autocomplete="off"></div>
       <div id="chipsEstado" class="chips"></div>
       <div class="fila-selects">
         <select id="filtroCategoria" aria-label="Tipo"></select>
@@ -49,18 +50,19 @@
   <section id="p-cifrado" class="pantalla" hidden></section>
 </main>
 
-<button id="fab" class="fab" aria-label="Añadir suscripción">＋</button>
+<button id="fab" class="fab" aria-label="Añadir suscripción"></button>
 
 <nav class="tabs" id="tabs">
-  <button data-tab="inicio" class="activo"><span>🏠</span>Inicio</button>
-  <button data-tab="lista"><span>🧾</span>Suscripciones</button>
-  <button data-tab="estadisticas"><span>📊</span>Estadísticas</button>
-  <button data-tab="ajustes"><span>⚙️</span>Ajustes</button>
+  <button data-tab="inicio" class="activo"><span data-ico="house"></span>Inicio</button>
+  <button data-tab="lista"><span data-ico="list-bullets"></span>Suscripciones</button>
+  <button data-tab="estadisticas"><span data-ico="chart-bar"></span>Estadísticas</button>
+  <button data-tab="ajustes"><span data-ico="gear-six"></span>Ajustes</button>
 </nav>
 
 <dialog id="dlg"><form method="dialog" id="dlgForm"></form></dialog>
 <div id="toast" role="status" aria-live="polite"></div>
 
+<script src="iconos.js"></script>
 <script src="cripto.js"></script>
 <script src="modelo.js"></script>
 <script src="csv.js"></script>

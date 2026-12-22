@@ -49,8 +49,8 @@ const Seguridad = (() => {
       ${conTeclado ? `<div class="bl-puntos">${[0, 1, 2, 3, 4, 5].map(i => `<i class="${i < pin.length ? 'lleno' : ''}"></i>`).join('')}</div>` : ''}
       <div class="bl-msg ${error ? 'mal' : ''}" id="bl-msg">${esc(mensaje || '')}</div>
       ${conTeclado ? `<div class="bl-teclado">${['1', '2', '3', '4', '5', '6', '7', '8', '9', modo === 'pin' && hayHuella() ? 'huella' : '', '0', 'borrar']
-        .map(t => t === '' ? '<span></span>' : t === 'borrar' ? '<button data-t="borrar" aria-label="Borrar">⌫</button>'
-          : t === 'huella' ? '<button data-t="huella" aria-label="Usar huella" class="bl-huella">☝</button>'
+        .map(t => t === '' ? '<span></span>' : t === 'borrar' ? `<button data-t="borrar" aria-label="Borrar">${ico('backspace')}</button>`
+          : t === 'huella' ? `<button data-t="huella" aria-label="Usar huella" class="bl-huella">${ico('fingerprint-simple')}</button>`
           : `<button data-t="${t}">${t}</button>`).join('')}</div>`
         : `<form class="bl-frase" id="bl-form"><input type="password" id="bl-frase-in" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Tu frase de cifrado"><button class="btn prim" type="submit">Abrir</button></form>`}
       ${modo === 'pin' ? '<button class="bl-enlace" id="bl-olvide">¿Olvidaste el PIN?</button>' : ''}
@@ -253,7 +253,7 @@ const Seguridad = (() => {
           }
         }
         pintarNube();
-        p.innerHTML = `<div class="tarjeta"><h2>🔒 Cifrado activado</h2><p>${esc(resumen)}</p>
+        p.innerHTML = `<div class="tarjeta"><h2>Cifrado activado</h2><p>${esc(resumen)}</p>
           ${A.url ? `<p><b>Recomendado:</b> si esta hoja tuvo antes datos sin cifrar (versión 4 o anterior), Google guarda versiones antiguas en su historial. Lo más seguro es:</p>
           <ol class="peq"><li>Crear una hoja nueva con el <code>Codigo.gs</code> nuevo y poner su URL aquí (al cambiar la URL, la app lo envía todo cifrado).</li>
           <li>Borrar la hoja antigua y vaciar la papelera de Drive.</li>
@@ -272,7 +272,7 @@ const Seguridad = (() => {
   async function ofrecerActivar() {
     if (cifrado() || localStorage.getItem(K_POSPUESTO)) return;
     const r = await dialogo({
-      titulo: '🔒 Protege tus suscripciones',
+      titulo: 'Protege tus suscripciones',
       texto: 'Nuevo: puedes cifrar los datos de este móvil y de la hoja de Google con una frase que solo sabes tú, y abrir la app con un PIN o la huella.',
       columna: true,
       botones: [{ id: 'ok', txt: 'Activar ahora', clase: 'prim' }, { id: 'cancelar', txt: 'Más tarde (lo tienes en Ajustes)' }],
@@ -284,14 +284,14 @@ const Seguridad = (() => {
   /* ---------- Ajustes → Seguridad ---------- */
   function tarjetaAjustes() {
     if (!cifrado()) return `<div class="tarjeta"><h2>Seguridad</h2>
-      <p style="margin-top:0">🔓 <b>Sin cifrar.</b> Cualquiera con acceso a este móvil o a la hoja de Google puede leer tus datos.</p>
-      <button class="btn prim ancho" id="s-activar">Activar cifrado y PIN</button></div>`;
+      <p style="margin-top:0"><b>Sin cifrar.</b> Cualquiera con acceso a este móvil o a la hoja de Google puede leer tus datos.</p>
+      <button class="btn prim ancho" id="s-activar">${ico('shield-check')}Activar cifrado y PIN</button></div>`;
     return `<div class="tarjeta"><h2>Seguridad</h2>
-      <p style="margin-top:0">🔒 <b>Cifrado activado.</b> La hoja y este móvil solo guardan datos cifrados.</p>
-      <button class="opcion" id="s-pin"><span>Cambiar el PIN</span><span class="suave">›</span></button>
-      <button class="opcion" id="s-frase"><span>Cambiar la frase de cifrado</span><span class="suave">›</span></button>
-      <div class="opcion" id="s-huella-fila" hidden><span>Desbloquear con huella</span>${interruptor('s-huella', hayHuella())}</div>
-      <button class="opcion" id="s-bloquear"><span>Bloquear ahora</span><span class="suave">›</span></button>
+      <p style="margin-top:0;display:flex;gap:8px;align-items:center">${ico('shield-check', 'oi')}<span><b>Cifrado activado.</b> La hoja y este móvil solo guardan datos cifrados.</span></p>
+      <button class="opcion" id="s-pin"><span>${ico('lock-simple', 'oi')}Cambiar el PIN</span><span class="suave">${ico('caret-right', 'm')}</span></button>
+      <button class="opcion" id="s-frase"><span>${ico('key', 'oi')}Cambiar la frase de cifrado</span><span class="suave">${ico('caret-right', 'm')}</span></button>
+      <div class="opcion" id="s-huella-fila" hidden><span>${ico('fingerprint-simple', 'oi')}Desbloquear con huella</span>${interruptor('s-huella', hayHuella())}</div>
+      <button class="opcion" id="s-bloquear"><span>${ico('lock-simple', 'oi')}Bloquear ahora</span><span class="suave">${ico('caret-right', 'm')}</span></button>
       <p class="peq suave" style="margin-bottom:0">Si olvidas el PIN, se recupera con la frase. <b>Si olvidas la frase, nadie puede recuperar los datos.</b> La app se bloquea sola tras 5 minutos fuera de ella.</p></div>`;
   }
   function enlazarAjustes() {

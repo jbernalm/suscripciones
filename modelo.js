@@ -33,7 +33,8 @@ const METODOS_INICIALES = [
   { id: 'm-apple', nombre: 'Apple' },
   { id: 'm-otro', nombre: 'Otro' },
 ];
-const COLORES = ['#0f766e', '#2563eb', '#7c3aed', '#db2777', '#dc2626', '#ea580c', '#ca8a04', '#16a34a', '#0891b2', '#475569'];
+/* Colores de la gama Casa Nostra (en el mismo orden que los de la v5, que se traducen al pintar) */
+const COLORES = ['#5e6b4e', '#5f7480', '#7a5a3a', '#b0607a', '#a3361f', '#c0703a', '#e3a12c', '#8f9c73', '#4f8a86', '#8a857c'];
 const ICONOS = ['📺', '🎬', '🎧', '🎵', '☁️', '💾', '📰', '📚', '🏋️', '🧘', '🎮', '📶', '📱', '🏠', '🛡️', '🎓', '🚗', '🍔', '🐾', '💡', '🔒', '✉️', '📦', '⭐'];
 
 const F = {
